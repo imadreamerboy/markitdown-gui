@@ -122,6 +122,21 @@ jobs:
         env:
           MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
 
+      - name: Check portable ZIP
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          archive="dist_output/MarkItDown-${{ runner.os }}-${BUILD_VERSION}.zip"
+          executable="portable/MarkItDown/MarkItDown"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python -m zipfile -e "$archive" portable
+            executable="$executable.exe"
+          else
+            unzip -q "$archive" -d portable
+          fi
+          uv run --locked python packaging/smoke_packaged_app.py --check-backends \
+            --executable "$executable" --report package-check-reports/portable-backends.json
+
       - name: Build Windows installer
         if: runner.os == 'Windows'
         run: |
@@ -220,10 +235,37 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  macos-compat:
+    name: Check the release DMG on macOS 15
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: MarkItDown-macOS
+          path: dmg
+      - name: Verify signature and launch from the disk image
+        shell: bash
+        run: |
+          mount="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" dmg/*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          codesign --verify --deep --strict "$mount/MarkItDown.app"
+          python3 packaging/smoke_packaged_app.py --check-backends \
+            --executable "$mount/MarkItDown.app/Contents/MacOS/MarkItDown" \
+            --report package-check-reports/macos-15-backends.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: MarkItDown-package-checks-macOS-15
+          path: package-check-reports/
+          retention-days: 14
+
   release:
     name: Create GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, macos-compat]
     runs-on: ubuntu-latest
     permissions:
       contents: write

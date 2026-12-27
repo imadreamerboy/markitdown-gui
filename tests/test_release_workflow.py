@@ -93,6 +93,9 @@ def test_build_version_rejects_invalid_tag_before_writing_files(workflow, tmp_pa
 
 def test_installed_artifacts_are_checked_before_upload_with_failure_reports(workflow):
     names = [item.get("name") for item in workflow["jobs"]["build"]["steps"]]
+    assert names.index("Package artifact") < names.index("Check portable ZIP") < names.index("Upload artifact")
+    portable = step(workflow, "Check portable ZIP")["run"]
+    assert "portable/MarkItDown/MarkItDown" in portable and "--check-backends" in portable
     assert names.index("Build Windows installer") < names.index("Check installed Windows app") < names.index("Upload artifact")
     assert names.index("Build Linux AppImage") < names.index("Check extracted Linux AppImage") < names.index("Upload artifact")
     windows = step(workflow, "Check installed Windows app")["run"]
@@ -110,3 +113,16 @@ def test_installed_artifacts_are_checked_before_upload_with_failure_reports(work
     assert reports["if"] == "always()"
     assert reports["with"]["path"] == "package-check-reports/"
     assert int(reports["with"]["retention-days"]) > 0
+
+
+def test_release_requires_the_built_dmg_to_run_on_macos_15(workflow):
+    jobs = workflow["jobs"]
+    check = jobs["macos-compat"]
+    assert check["runs-on"] == "macos-15"
+    assert check["needs"] == "build"
+    assert set(jobs["release"]["needs"]) == {"build", "macos-compat"}
+    assert any(step.get("with", {}).get("name") == "MarkItDown-macOS" for step in check["steps"])
+    script = next(step["run"] for step in check["steps"] if "run" in step)
+    assert "hdiutil attach" in script and "codesign --verify" in script
+    assert '--executable "$mount/MarkItDown.app/Contents/MacOS/MarkItDown"' in script
+    assert "--check-backends" in script
