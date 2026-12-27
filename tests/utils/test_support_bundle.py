@@ -27,6 +27,9 @@ def test_sanitized_settings_snapshot_excludes_raw_paths(tmp_path):
     settings.set_docintel_endpoint("https://azure.example/private")
     settings.set_tesseract_path(str(tmp_path / "tesseract.exe"))
     settings.set_fast_pdf_conversion(True)
+    settings.set_quick_vision(False)
+    settings.set_instant(False)
+    settings.set_use_app_tessdata(True)
 
     snapshot = support_bundle.build_sanitized_settings_snapshot(settings)
     encoded = json.dumps(snapshot)
@@ -35,6 +38,10 @@ def test_sanitized_settings_snapshot_excludes_raw_paths(tmp_path):
     assert snapshot["output"]["recentFilesCount"] == 1
     assert snapshot["output"]["recentOutputsCount"] == 1
     assert snapshot["conversion"]["fastPdfConversion"] is True
+    assert snapshot["conversion"]["instant"] is False
+    assert "batchSize" not in snapshot["conversion"]
+    assert snapshot["ocr"]["quickVision"] is False
+    assert snapshot["ocr"]["useAppTessdata"] is True
     assert snapshot["ocr"]["httpEndpointConfigured"] is True
     assert snapshot["ocr"]["docintelEndpointConfigured"] is True
     assert str(tmp_path) not in encoded

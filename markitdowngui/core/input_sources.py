@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 import re
 import stat as stat_module
+import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Iterable, Iterator
@@ -211,6 +213,34 @@ def collect_folder_files(
             continue
         candidates.append(str(path))
     return candidates, skipped
+
+
+@dataclass(frozen=True)
+class OutputNameRules:
+    """Compare output paths and missing inputs using the destination's name rules."""
+
+    fold_case: bool = False
+    normalize_unicode: bool = False
+
+    def key(self, path: str | Path) -> str:
+        resolved = os.path.realpath(path)
+        if self.fold_case:
+            resolved = resolved.casefold()
+        return unicodedata.normalize("NFD", resolved) if self.normalize_unicode else resolved
+
+    @classmethod
+    def for_folder(cls, folder: Path) -> OutputNameRules:
+        # Probe only on save. Case sensitivity and Unicode equivalence vary
+        # independently, even across volumes on the same host.
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=".markitdown-case-café-") as probe:
+            path = Path(probe.name)
+            alternate_case = path.with_name(path.name.replace("markitdown", "MARKITDOWN", 1))
+            alternate_form = "NFD" if "é" in path.name else "NFC"
+            alternate_unicode = path.with_name(unicodedata.normalize(alternate_form, path.name))
+            return cls(
+                fold_case=alternate_case.exists() and alternate_case.samefile(path),
+                normalize_unicode=alternate_unicode.exists() and alternate_unicode.samefile(path),
+            )
 
 
 def source_output_stem(source: str) -> str:

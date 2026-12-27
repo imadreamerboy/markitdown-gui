@@ -7,32 +7,24 @@
 
 # MarkItDown GUI Wrapper
 
-A desktop GUI for `MarkItDown`, built with `PySide6` and official Qt Quick Controls/QML.
-It focuses on fast multi-file conversion to Markdown with a modern, native-styled desktop interface.
+Drop a file or paste a screenshot with **⌘V** on Mac or **Ctrl+V** on Windows and Linux. Edit the Markdown, then copy or save it. For a folder or a batch, choose the files to include and convert them together.
 
-The same Markdown document icon is used by the macOS app bundle, Windows installer, Linux AppImage, and application window.
+Built with [MarkItDown](https://github.com/microsoft/markitdown), PySide6 and Qt Quick Controls.
 
-![Current UI screenshot](image.png)
+![Four documents selected for export alongside a preview of a survey report](image.png)
 
-More screenshots:
-
-| Settings | Help and updates |
-|----------|------------------|
-| ![Settings screenshot](docs/screenshots/settings.png) | ![Help and updates screenshot](docs/screenshots/help.png) |
+| Add inputs | Edit Markdown | Settings | Help and updates |
+| --- | --- | --- | --- |
+| ![Drop files or add URLs](docs/screenshots/start.png) | ![Markdown draft and live preview](docs/screenshots/editor.png) | ![Output and appearance settings](docs/screenshots/settings.png) | ![Help and shortcuts](docs/screenshots/help.png) |
 
 ## Features
 
-- Queue-based file workflow with drag and drop.
-- Add whole folders: picking a folder queues every supported document inside it, including nested subfolders, like `folder/*`. Hidden entries and project directories such as `.git` and `node_modules` are skipped.
-- Paste website URLs and convert article content to Markdown with the hosted Defuddle API.
-- Serial conversion with start, pause/resume, cancel, and progress feedback.
-- Results view with per-file selection and Markdown preview.
-- Preview modes: rendered Markdown view and raw Markdown view.
-- Save modes: export as one combined file or separate files.
-- **Save all to folder**: write every converted file into one folder you pick, named after each input, and resolve repeated filenames (`report.md`, `report_1.md`, …).
-- Quick actions: copy Markdown, save output, retry failed conversions, back to queue, start over.
-- When a result contains extracted images, Copy offers self-contained Markdown with images for compatible editors, or compact Markdown with image placeholders for chats. Chat images must be attached separately; support for inline image data varies by editor.
-- Optional OCR for scanned PDFs and image files, with selectable `Azure + Tesseract`, `GLM-OCR`, and generic `HTTP OCR` providers.
+- Drop files and folders, including nested folders. Add more files later and convert only the new inputs.
+- Paste one or more webpage URLs. Starting conversion sends those URLs to the hosted Defuddle API.
+- Pause, resume or stop after the current file. Retry failed inputs without losing successful results or edits.
+- Search filenames and Markdown, compare rendered and raw views, and edit beside a live preview.
+- Copy or save checked documents together or save a separate file for each input.
+- Choose a local reader for scans and compare individual pages with the original. Apple Vision, Granite Docling and Tesseract work on supported systems. Server settings are separate.
 - Opt-in fast local conversion for clear digital PDFs using `pdf-inspector`; scanned, mixed, uncertain, and encoding-problem PDFs continue through the existing conversion and OCR path.
 - Settings for output folder, save mode, source-folder saves, OCR, and theme mode (light/dark/system).
 - Help view with project links, OCR references, conversion references, and keyboard shortcuts.
@@ -104,17 +96,46 @@ pip install -e .[dev]
 
 ### OCR Notes
 
-- OCR is optional and disabled by default.
-- **Anydoc conversion** is optional and runs locally. If any PDF page needs OCR, conversion asks you to enable OCR instead of returning incomplete text. Existing OCR and image-preservation settings take precedence.
-- **Fast PDF conversion** is optional and disabled by default. Enable it from the conversion controls for text-based PDFs where speed matters. PDF OCR and image preservation take precedence over fast PDF and `anydoc` conversion. Otherwise, fast PDF conversion falls back to the established PDF pipeline when the document is scanned, mixed, uncertain, or has encoding issues.
+#### Scans and screenshots
+
+Drop a file or paste a screenshot with **⌘V** or **Ctrl+V**. A single local file converts immediately in an empty workspace by default. Choose **Review before converting** for the queue. Folders, batches, links, additional files and server-capable readers wait for **Convert**.
+
+The reader you choose applies to single files, folders, batches and retries. The picker shows the local choices supported by your system.
+
+| Reader | When to use it | Setup |
+| --- | --- | --- |
+| **Apple Vision** | Everyday scans, screenshots and mixed PDFs. Keeps selectable text on digital pages. | Included on macOS 26+. Selected on new profiles where available. Source builds require Swift and the macOS 26 SDK. |
+| **Granite Docling** | Try a second reading of a table or columns. This reader processes every page you give it. | Optional on Apple silicon with macOS 15+. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), choose Granite Docling and select **Install Docling**. |
+| **Tesseract** | Scans and images in specific languages. Keeps digital PDF pages. | [Install Tesseract](https://github.com/tesseract-ocr/tesseract). In **Settings → OCR**, browse to the executable if needed, enter codes such as `eng+deu` and choose **Test Tesseract**. |
+
+- Choose **Embedded text only** to disable recognition. If a scan needs a reader, select one and retry. A large image without a central text layer can trigger recognition even when a heading is selectable. Check photos and complex page layouts against the source.
+- In **Settings → OCR**, turn on **Read every PDF page with Vision** to replace selectable text too. Turn off **Preserve PDF images** before using a full-page reader or Tesseract on a PDF. With automatic Vision, preserving PDF images takes priority for PDFs. Screenshots in the same queue still use Vision.
+- Docling downloads a separate Python 3.12 environment, MLX and the [Granite Docling V2 500M model](https://huggingface.co/ibm-granite/granite-docling-v2-500m-mlx). Allow 3 GB of space. The installation contacts package and model hosts, verifies the weights and checks that the model loads offline. Recognition runs on the Mac. To remove the installation, quit the app and remove just `~/Library/Application Support/MarkItDown/Readers/granite-v2-500m-1`.
+- For Tesseract, **Install English + German** downloads language data for this app. Select **Use English + German** to activate it or **Use system languages** to restore your previous choice.
+- **Review pages** shows the scan beside its Markdown when page boundaries are available. Use the arrows or type a page number and press Return. **⌘G** or **Ctrl+G** focuses the page field. Try a reader, edit the draft and choose **Use for page** or **⌘Return** on Mac. **Undo change** restores that page while review is open. Editing the full document removes page links.
+- If a reader returns no text for one page, the result tells you which page to check. **Review pages** opens there. If the entire scan is unreadable, the file is marked as failed and excluded from export.
+- **Check empty table cells** opens the first Vision page with repeated gaps in a table. Some cells may be blank in the original. Check the scan before editing or trying another reader.
+- **Preview column order** appears when Vision finds two clearly separated columns of left-to-right prose and its transcript alternates between them. Check the draft against the scan. The app rearranges the existing paragraphs and keeps the original until you apply the change.
+- A second reading can flag explicit sign changes such as −1.8 to +1.8. **Show value** selects a unique match. Always check figures, units and reading order against the original. This comparison cannot catch every omitted sign, swapped value or mistake shared by both readers.
+- **Finder** users can move the app to Applications and choose **Settings → Add Finder action**. Confirm the workflow in macOS. Select one or more files in Finder and choose **Copy as Markdown** in Quick Actions or Services. This action uses local conversion and Vision for scans on supported Macs. It does not use cloud settings. If you move the app, add the action again.
+
+![Page review highlights a sign change in a Granite Docling draft before it replaces the Apple Vision result](docs/screenshots/page-review.png)
+
+### Other conversion options
+
+- In the queue, open **Advanced options** for PDF speed, anydoc and image preservation. **Fast PDF conversion** is off by default. It checks digital PDFs and extracts each page separately so you can review it. Layout and line breaks may differ from MarkItDown. Scans still use the selected reader.
+- **Anydoc conversion** runs locally and can read additional Office formats. When both options are enabled, anydoc is tried first on supported digital files. Image preservation takes priority.
+- **Excel workbooks** may contain units, percentages or leading zeroes only in the displayed formatting. Choose **Review before converting**, add the workbook and enable **Use anydoc for this conversion** to try the displayed values. Compare rounded figures and sheet names against the original. The queue only shows options for the formats you added.
+- Expand **Settings → OCR → Server options** for existing Azure, GLM-OCR and HTTP configurations. Check the endpoint and any secondary reader before starting. Choosing a local reader never sends the file to these services.
+- Native MarkItDown extraction accepts local PDFs up to 256 MiB. Split larger PDFs into smaller files. If native extraction hits a resource limit, the app stops processing that file before trying OCR.
 - `Azure + Tesseract` uses Azure Document Intelligence first when configured, then Tesseract as its local fallback.
 - With `Azure + Tesseract` OCR enabled, digital-only PDFs retain native MarkItDown formatting. Mixed PDFs also process detected image and scan content, including scanned bodies beneath a native page heading. Local OCR uses the existing image-aware PDF pipeline to keep text in page order; OCR errors fail the conversion instead of returning partial text.
 - `GLM-OCR` is available as a separate OCR provider for PDFs and images. It can fall back to another configured provider if selected in Settings.
-- `HTTP OCR` is a generic integration point for local or self-hosted OCR servers. The app sends a multipart `POST` with a `file` part, optional `model` field, and optional `Authorization: Bearer ...` header read from the configured environment variable. JSON responses can use `markdown`, `text`, `result`, `content`, or `output`; plain text responses are used directly.
-- Preserved PDF images keep using the existing image-preservation pipeline. With `Azure + Tesseract`, OCR runs inside that helper. With `GLM-OCR` or `HTTP OCR`, the app preserves images first and appends OCR text from the selected provider.
+- `HTTP OCR` sends a multipart `POST` with a `file` part, an optional `model` field and an optional bearer token from the configured environment variable. The server can return plain text, Markdown or JSON with `markdown`, `text`, `result`, `content`, `output` or an ordered `pages` array. The app rejects HTML responses such as sign-in pages.
+- Preserved PDF images keep using the existing image-preservation pipeline. With `Azure + Tesseract` and system language data, OCR runs inside that helper. With app language packs, `GLM-OCR` or `HTTP OCR`, the app preserves images first and appends OCR text from the selected provider.
 - Preserved DOCX images use MarkItDown's native DOCX conversion pipeline, retaining supported formatting such as underlining while exporting embedded images alongside the Markdown file.
 - Local Tesseract and GLM-OCR Ollama process every page of multi-page TIFF files in order. A page failure fails the conversion instead of returning incomplete text.
-- Settings shows one-click OCR presets for common local stacks, plus provider-specific setup actions for opening docs or copying safe setup snippets. **Validate OCR** checks the required fields before a batch starts, and **Test connection** checks live provider connectivity in the background without uploading user documents. The app prevents duplicate connection checks and waits for active background work before exiting.
+- For server configurations, **Validate OCR** checks the settings for the primary provider and any selected fallback. The adjacent button tests the primary provider without uploading a document. Azure checks API-key access. Ollama checks the installed model list. The GLM-OCR Official API check looks for a local key. HTTP OCR and the SDK server receive an `OPTIONS` request without the configured bearer token. A reachable server can still reject an upload.
 - GLM-OCR offers three modes in Settings:
   - `Official API`: easiest zero-setup path, reads `ZHIPU_API_KEY` or `GLMOCR_API_KEY` from the environment.
   - `Ollama`: easiest local path. The GUI calls Ollama's native `/api/generate` endpoint directly, with defaults `127.0.0.1:11434` and `glm-ocr:latest`.
@@ -122,8 +143,7 @@ pip install -e .[dev]
 - The packaged desktop app does not bundle the GLM-OCR self-hosted runtime stack (`torch`, `transformers`, `vLLM`, `SGLang`, and related server/runtime pieces stay external).
 - The project depends on `glmocr==0.1.5` for client-side Official API and SDK Server connectivity. Ollama is called directly over HTTP.
 - The GLM-OCR client also requires PyMuPDF (AGPL version 3 or an Artifex commercial licence) and tqdm (MPL-2.0 and MIT). See [third-party notices](THIRD_PARTY_NOTICES.md) for distribution details. Image regions returned by the SDK are embedded in the Markdown so copied or saved output retains them.
-- Local OCR requires a system `tesseract` binary. Install it from the [official Tesseract project](https://github.com/tesseract-ocr/tesseract). If it is not on your `PATH`, set the executable path in Settings.
-- Azure OCR requires an Azure Document Intelligence endpoint in Settings.
+- Azure OCR requires a Document Intelligence endpoint in Settings. For PDFs and images the app continues to request formula extraction, high-resolution OCR and font styles. [Azure may charge extra for these features](https://learn.microsoft.com/en-us/azure/ai-services/document-intelligence/concept/add-on-capabilities?view=doc-intel-4.0.0).
 - Azure Document Intelligence pricing includes [500 free pages per month](https://azure.microsoft.com/en-us/products/ai-foundry/tools/document-intelligence#Pricing) at the time of writing.
 - For API-key auth, set `AZURE_OCR_API_KEY`.
 - If `AZURE_OCR_API_KEY` is not set, Azure OCR falls back to Azure identity credentials supported by `DefaultAzureCredential`.
@@ -148,7 +168,7 @@ ollama pull glm-ocr:latest
 ollama serve
 ```
 
-4. In this app, choose `GLM-OCR` -> `Ollama`.
+4. In **Settings → OCR → Server options**, choose **GLM-OCR** and then **Ollama**.
 5. Keep the defaults unless you changed them:
    - host: `127.0.0.1`
    - port: `11434`
@@ -212,12 +232,19 @@ uv run python -m markitdowngui.main
 
 MarkItDown's native converters cover `.docx`, `.pptx`, `.xlsx`, `.xls`, `.pdf`, `.epub`, `.html`, `.csv`, `.json`, `.xml`, `.txt`, `.md`, `.ipynb`, `.png`, `.jpg`, `.jpeg`, and `.zip`. Images beyond those (`bmp`, `gif`, `tiff`, `tif`, `webp`) go through the OCR path. The remaining word-processing, presentation, spreadsheet, and OpenDocument formats use the bundled `anydoc` engine, so keep **Use anydoc for this conversion** enabled (or enable **Use anydoc by default**) to convert them. Any file that none of these engines supports fails with a clear conversion error instead of being skipped.
 
-## Saving results
+## Reviewing and saving results
 
-- **Save all to folder** in the results view writes every converted file into one folder you choose, so a whole folder conversion no longer has to be saved one file at a time.
-- Each output is named after its input file. Repeated filenames are resolved as you go: `report.md`, then `report_1.md`, `report_2.md`, and so on.
-- Files converted from a folder keep `folder` disambiguation, so `a/report.pdf` writes `report.md` while `a/b/report.pdf` writes `report-b.md`.
-- The regular save action still follows the save mode in Settings: one combined document, or one file per input using the configured output folder.
+1. **Find documents.** Search matches filenames and Markdown, ignoring case. Searching changes the list you see. All successful results stay checked until you change the selection. Choose **Select only matches** to export just the current matches.
+2. **Check the text.** Open a result and choose **Edit**. **Apply edits** updates the result for this session. **Restore original** puts the conversion back in the editor. Save to keep your changes on disk. The source file stays untouched.
+3. **Copy or save.** **Copy** takes the open document. **Copy selected** and the save buttons use the checked documents, including any hidden by a search. After a partial save, **Select unsaved** checks the results still waiting to be saved.
+
+A single document keeps its Markdown without an added heading. A combined file separates multiple documents with filename headings. **Save selected to folder** writes one file per checked result to a folder you choose. With every result checked, the button reads **Save all to folder**. Repeated names get a suffix such as `report_1.md`. The main save button follows the save mode in Settings.
+
+You can save finished results while conversion continues. The file picker uses the selection you opened it with. If you replace an export in the same session, documents that lost their only saved copy are marked unsaved again.
+
+For extracted images, **Copy with images** embeds image data for compatible editors. **Copy text for chats** leaves placeholders so you can attach images separately. The preview displays extracted and supported inline images without fetching images linked from other locations.
+
+Use **Inputs** to add files or **Reset results** to convert the same inputs again. **Start Over** clears both inputs and results. The app asks before discarding unsaved results.
 
 ## Folder Inputs
 
@@ -231,16 +258,22 @@ Use **Add Folder** (`Ctrl+Shift+O`) to queue a whole directory. The picker behav
 
 ## Keyboard Shortcuts
 
-- `Ctrl+O`: Open files
-- `Ctrl+Shift+O`: Open folder
-- `Ctrl+S`: Save output
-- `Ctrl+C`: Copy output
-- `Ctrl+R`: Retry failed conversions
-- `Ctrl+P`: Pause/resume
-- `Ctrl+B`: Start conversion
-- `Ctrl+L`: Clear queue
-- `Ctrl+K`: Show shortcuts
-- `Esc`: Cancel conversion
+On macOS, use `⌘` in place of `Ctrl`.
+
+| Action | Shortcut |
+| --- | --- |
+| Add files or a folder | `Ctrl+O` or `Ctrl+Shift+O` |
+| Convert pending inputs | `Ctrl+B` |
+| Pause or resume | `Ctrl+P` |
+| Stop after the current file | `Esc` |
+| Retry failed inputs | `Ctrl+R` |
+| Search results, then focus the list | `Ctrl+F`, then `Enter` |
+| Move through the list or toggle a checkbox | `↑` / `↓` or `Space` |
+| Open the editor or apply edits | `Ctrl+E` or `Ctrl+Enter` |
+| Copy the open result or all checked results | `Ctrl+C` or `Ctrl+Shift+C` |
+| Save checked results | `Ctrl+S` |
+| Clear the queue | `Ctrl+L` |
+| Open Help | `Ctrl+K` |
 
 ## Build a Standalone Executable
 

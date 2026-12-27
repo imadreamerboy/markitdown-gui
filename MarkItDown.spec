@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 import os
+import platform
 import sys
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 from markitdowngui.build_config import build_datas, build_excludes, build_hiddenimports
@@ -9,11 +10,19 @@ hiddenimports = build_hiddenimports(collect_submodules, warn=print)
 datas = build_datas(collect_data_files, warn=print)
 datas += copy_metadata("pymupdf") + copy_metadata("tqdm")
 excludes = build_excludes()
+binaries = []
+if sys.platform == "darwin":
+    from pathlib import Path
+    from markitdowngui.core.readers import build_vision
+
+    vision = Path(workpath) / "vision-reader"
+    build_vision(vision)
+    binaries.append((str(vision), "markitdowngui/resources/readers"))
 
 a = Analysis(
     ["markitdowngui/main.py"],
     pathex=[],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -23,6 +32,12 @@ a = Analysis(
     noarchive=False,
     optimize=1,
 )
+
+if sys.platform == "darwin" and platform.machine() == "arm64":
+    from markitdowngui.build_config import keep_macos_arm64_file
+
+    a.binaries = [item for item in a.binaries if keep_macos_arm64_file(item[0])]
+    a.datas = [item for item in a.datas if keep_macos_arm64_file(item[0])]
 
 pyz = PYZ(a.pure)
 

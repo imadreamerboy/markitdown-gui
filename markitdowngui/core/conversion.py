@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from html import escape as html_escape
 from itertools import islice
 import base64
@@ -9,6 +10,8 @@ import mimetypes
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 from io import BytesIO
 from pathlib import Path
@@ -16,9 +19,29 @@ from urllib.parse import quote
 
 import requests
 
-from PySide6.QtCore import QThread, Signal
-
+from markitdowngui.core import pages as page_reader, readers
 from markitdowngui.core.input_sources import is_web_url
+from markitdowngui.core.ocr_providers import (
+    DEFAULT_GLMOCR_OLLAMA_HOST,
+    DEFAULT_GLMOCR_OLLAMA_MODEL,
+    DEFAULT_GLMOCR_OLLAMA_PORT,
+    DEFAULT_GLMOCR_SDK_SERVER_URL,
+    DEFAULT_HTTP_OCR_API_KEY_ENV,
+    DEFAULT_HTTP_OCR_TIMEOUT_SECONDS,
+    GLMOCR_MODE_MAAS,
+    GLMOCR_MODE_OLLAMA,
+    GLMOCR_MODE_SDK_SERVER,
+    GLMOCR_MODE_SERVER,
+    LOCAL_PROVIDERS,
+    OCR_FALLBACK_PROVIDERS,
+    OCR_PROVIDER_AZURE_TESSERACT,
+    OCR_PROVIDER_GLMOCR,
+    OCR_PROVIDER_HTTP,
+    OCR_PROVIDER_NONE,
+    OCR_PROVIDER_LABELS,
+    OCR_PROVIDER_TESSERACT,
+    normalize_ocr_provider,
+)
 
 IMAGE_EXTENSIONS = {
     ".bmp",
@@ -115,36 +138,6 @@ FOLDER_INPUT_EXTENSIONS = (
     ANYDOC_EXTENSIONS | TEXT_EXTENSIONS | IMAGE_EXTENSIONS | NATIVE_DOCUMENT_EXTENSIONS
 )
 process_pdf = None
-OCR_PROVIDER_AZURE_TESSERACT = "azure_tesseract"
-OCR_PROVIDER_GLMOCR = "glmocr"
-OCR_PROVIDER_HTTP = "http"
-OCR_PROVIDER_LEGACY = "legacy"
-OCR_PROVIDER_NONE = "none"
-OCR_PROVIDER_ALIASES = {
-    "azure": OCR_PROVIDER_AZURE_TESSERACT,
-    "azure_tesseract": OCR_PROVIDER_AZURE_TESSERACT,
-    "custom_http": OCR_PROVIDER_HTTP,
-    "legacy": OCR_PROVIDER_AZURE_TESSERACT,
-    "local": OCR_PROVIDER_AZURE_TESSERACT,
-    "tesseract": OCR_PROVIDER_AZURE_TESSERACT,
-    "glmocr": OCR_PROVIDER_GLMOCR,
-    "http": OCR_PROVIDER_HTTP,
-    "http_ocr": OCR_PROVIDER_HTTP,
-}
-OCR_PROVIDERS = {OCR_PROVIDER_AZURE_TESSERACT, OCR_PROVIDER_GLMOCR, OCR_PROVIDER_HTTP}
-OCR_FALLBACK_PROVIDERS = {
-    OCR_PROVIDER_NONE,
-    OCR_PROVIDER_AZURE_TESSERACT,
-    OCR_PROVIDER_HTTP,
-}
-GLMOCR_MODE_MAAS = "maas"
-GLMOCR_MODE_OLLAMA = "ollama"
-GLMOCR_MODE_SDK_SERVER = "sdk_server"
-GLMOCR_MODE_SERVER = "server"
-DEFAULT_GLMOCR_SDK_SERVER_URL = "http://127.0.0.1:5002/glmocr/parse"
-DEFAULT_GLMOCR_OLLAMA_HOST = "127.0.0.1"
-DEFAULT_GLMOCR_OLLAMA_PORT = 11434
-DEFAULT_GLMOCR_OLLAMA_MODEL = "glm-ocr:latest"
 GLMOCR_OLLAMA_API_PATH = "/api/generate"
 GLMOCR_OLLAMA_TIMEOUT_SECONDS = 300
 GLMOCR_OLLAMA_MAX_TOKENS = 16384
@@ -156,19 +149,7 @@ GLMOCR_OLLAMA_PROMPT = (
 GLMOCR_SDK_SERVER_API_KEY = "markitdown-gui-sdk-server"
 ZHIPU_API_KEY_ENV_VAR = "ZHIPU_API_KEY"
 GLMOCR_API_KEY_ENV_VAR = "GLMOCR_API_KEY"
-DEFAULT_HTTP_OCR_API_KEY_ENV = "OCR_HTTP_API_KEY"
-DEFAULT_HTTP_OCR_TIMEOUT_SECONDS = 300
 OCR_CONNECTION_TEST_TIMEOUT_SECONDS = 10
-
-
-@dataclass(frozen=True)
-class OcrProviderSpec:
-    provider_id: str
-    label: str
-    detail: str
-    capabilities: tuple[str, ...]
-    settings_group: str
-    fallback_allowed: bool = True
 
 
 @dataclass(frozen=True)
@@ -177,34 +158,6 @@ class OcrSetupValidation:
     message: str
     issues: tuple[str, ...] = ()
     checked_providers: tuple[str, ...] = ()
-
-
-OCR_PROVIDER_SPECS = {
-    OCR_PROVIDER_AZURE_TESSERACT: OcrProviderSpec(
-        provider_id=OCR_PROVIDER_AZURE_TESSERACT,
-        label="Azure + Tesseract",
-        detail="Azure Document Intelligence first, then local Tesseract.",
-        capabilities=("PDF", "images", "cloud optional", "local fallback"),
-        settings_group="azure_tesseract",
-        fallback_allowed=True,
-    ),
-    OCR_PROVIDER_GLMOCR: OcrProviderSpec(
-        provider_id=OCR_PROVIDER_GLMOCR,
-        label="GLM-OCR",
-        detail="Official API, Ollama, or SDK server for multimodal OCR.",
-        capabilities=("PDF", "images", "API", "Ollama", "server"),
-        settings_group="glmocr",
-        fallback_allowed=False,
-    ),
-    OCR_PROVIDER_HTTP: OcrProviderSpec(
-        provider_id=OCR_PROVIDER_HTTP,
-        label="HTTP OCR",
-        detail="Generic self-hosted endpoint using multipart file upload.",
-        capabilities=("PDF", "images", "server", "model field"),
-        settings_group="http",
-        fallback_allowed=True,
-    ),
-}
 
 
 @dataclass(frozen=True)
@@ -233,21 +186,23 @@ class ConversionOptions:
     http_ocr_model: str = ""
     http_ocr_api_key_env: str = DEFAULT_HTTP_OCR_API_KEY_ENV
     http_ocr_timeout_seconds: int = DEFAULT_HTTP_OCR_TIMEOUT_SECONDS
+    scans_only: bool = False
+    use_app_tessdata: bool = False
 
     @property
     def normalized_ocr_provider(self) -> str:
-        return _normalize_ocr_provider(self.ocr_provider)
+        return normalize_ocr_provider(self.ocr_provider)
 
     @property
     def normalized_ocr_fallback_provider(self) -> str:
-        if not self.ocr_fallback_enabled:
+        if self.normalized_ocr_provider in LOCAL_PROVIDERS or not self.ocr_fallback_enabled:
             return OCR_PROVIDER_NONE
 
         provider = self.ocr_fallback_provider.strip().lower()
         if provider == OCR_PROVIDER_NONE:
             return OCR_PROVIDER_NONE
 
-        normalized = _normalize_ocr_provider(provider)
+        normalized = normalize_ocr_provider(provider)
         if normalized in OCR_FALLBACK_PROVIDERS:
             return normalized
         return OCR_PROVIDER_AZURE_TESSERACT
@@ -278,7 +233,12 @@ class ConversionOptions:
 
     @property
     def normalized_tesseract_path(self) -> str:
-        return self.tesseract_path.strip()
+        configured = self.tesseract_path.strip()
+        # Finder starts apps with a minimal PATH that excludes Homebrew.
+        if not configured and sys.platform == "darwin" and getattr(sys, "frozen", False):
+            if not shutil.which("tesseract"):
+                return shutil.which("tesseract", path="/opt/homebrew/bin:/usr/local/bin") or ""
+        return configured
 
     @property
     def normalized_pdf_artifacts_dir(self) -> str:
@@ -351,6 +311,8 @@ class ConversionOutcome:
     markdown: str
     backend: str = BACKEND_NATIVE
     assets: list[ConversionAsset] = field(default_factory=list)
+    pages: tuple[page_reader.Page, ...] = ()
+    source_version: tuple[int, int, int] | None = None
 
 
 class DefuddleRateLimitError(RuntimeError):
@@ -380,12 +342,24 @@ class MarkItDownSession:
         # Delay the heavy import until a native conversion is actually requested.
         from markitdown import MarkItDown
 
-        kwargs: dict[str, object] = {}
-        if use_docintel and endpoint:
-            kwargs["docintel_endpoint"] = endpoint
-            kwargs["docintel_credential"], _auth_method = _build_docintel_credential()
+        if use_docintel:
+            if not endpoint:
+                raise RuntimeError("Set an Azure Document Intelligence endpoint first.")
+            from markitdown.converters import DocumentIntelligenceConverter
 
-        instance = MarkItDown(**kwargs)
+            # MarkItDown normally tries other converters after a provider error.
+            # Native PDF text can be just a heading above a scan. Let the app
+            # handle Azure failures so the configured OCR path still sees it.
+            credential, _ = _build_docintel_credential()
+            instance = MarkItDown(enable_builtins=False)
+            instance.register_converter(DocumentIntelligenceConverter(
+                endpoint=endpoint,
+                credential=credential,
+                # Keep the PDF/image features requested by MarkItDown 0.1.8.
+                features=["formulas", "ocrHighResolution", "styleFont"],
+            ))
+        else:
+            instance = MarkItDown()
         self._instances[key] = instance
         return instance
 
@@ -397,23 +371,6 @@ def format_conversion_error(file_path: str, error: Exception) -> str:
 def _summarize_error(error: Exception) -> str:
     message = str(error).strip()
     return message or type(error).__name__
-
-
-def _normalize_ocr_provider(
-    provider: str,
-    default: str = OCR_PROVIDER_AZURE_TESSERACT,
-) -> str:
-    normalized = (provider or "").strip().lower()
-    return OCR_PROVIDER_ALIASES.get(normalized, default)
-
-
-def get_ocr_provider_specs() -> tuple[OcrProviderSpec, ...]:
-    """Return UI-safe OCR provider metadata in display order."""
-    return (
-        OCR_PROVIDER_SPECS[OCR_PROVIDER_AZURE_TESSERACT],
-        OCR_PROVIDER_SPECS[OCR_PROVIDER_GLMOCR],
-        OCR_PROVIDER_SPECS[OCR_PROVIDER_HTTP],
-    )
 
 
 def validate_ocr_setup(options: ConversionOptions) -> OcrSetupValidation:
@@ -442,7 +399,12 @@ def validate_ocr_setup(options: ConversionOptions) -> OcrSetupValidation:
             checked_providers=tuple(providers),
         )
 
-    labels = ", ".join(_ocr_provider_label(provider) for provider in providers)
+    labels = ", ".join(
+        "local Tesseract"
+        if provider == OCR_PROVIDER_AZURE_TESSERACT and not options.normalized_docintel_endpoint
+        else _ocr_provider_label(provider)
+        for provider in providers
+    )
     return OcrSetupValidation(
         ok=True,
         message=f"OCR settings look ready for {labels}.",
@@ -454,6 +416,15 @@ def _ocr_provider_setup_issues(
     provider: str,
     options: ConversionOptions,
 ) -> list[str]:
+    if provider == OCR_PROVIDER_TESSERACT:
+        if not shutil.which(options.normalized_tesseract_path or "tesseract"):
+            return ["Tesseract was not found. Set the executable path in Settings."]
+        if options.use_app_tessdata and not readers.has_packs(options.normalized_ocr_languages):
+            return ["Install the English and German language packs in Settings or use system languages."]
+        return []
+    if provider in readers.LOCAL_READERS:
+        problem = readers.setup_error(provider)
+        return [problem] if problem else []
     if provider == OCR_PROVIDER_AZURE_TESSERACT:
         return _azure_tesseract_setup_issues(options)
     if provider == OCR_PROVIDER_GLMOCR:
@@ -464,41 +435,38 @@ def _ocr_provider_setup_issues(
 
 
 def _azure_tesseract_setup_issues(options: ConversionOptions) -> list[str]:
-    issues: list[str] = []
-    tesseract_path = options.normalized_tesseract_path
-    if tesseract_path and not Path(tesseract_path).exists():
-        issues.append(f"Tesseract executable was not found: {tesseract_path}")
-
-    has_azure_endpoint = bool(options.normalized_docintel_endpoint)
-    has_tesseract = bool(tesseract_path and Path(tesseract_path).exists()) or bool(
-        shutil.which("tesseract")
-    )
-    if not has_azure_endpoint and not has_tesseract:
-        issues.append(
-            "Azure + Tesseract needs an Azure endpoint or a usable Tesseract executable."
-        )
-    return issues
+    path = options.normalized_tesseract_path
+    endpoint = options.normalized_docintel_endpoint
+    if endpoint and not is_web_url(endpoint):
+        return ["Enter a valid HTTP or HTTPS URL for Azure Document Intelligence."]
+    if path and not shutil.which(path):
+        return [f"Tesseract executable was not found or is not executable: {path}"]
+    if not endpoint and not path and not shutil.which("tesseract"):
+        return ["Azure + Tesseract needs an Azure endpoint or a usable Tesseract executable."]
+    return []
 
 
 def _glmocr_setup_issues(options: ConversionOptions) -> list[str]:
-    if options.normalized_glmocr_mode == GLMOCR_MODE_MAAS and not _glmocr_api_key_available():
+    mode = options.normalized_glmocr_mode
+    if mode == GLMOCR_MODE_MAAS and not _glmocr_api_key_available():
         return ["GLM-OCR Official API requires ZHIPU_API_KEY or GLMOCR_API_KEY."]
-    if options.normalized_glmocr_mode == GLMOCR_MODE_OLLAMA and not options.normalized_glmocr_ollama_model:
-        return ["GLM-OCR Ollama requires a model name."]
-    if options.normalized_glmocr_mode == GLMOCR_MODE_SDK_SERVER and not options.normalized_glmocr_sdk_server_url:
-        return ["GLM-OCR SDK Server requires an endpoint URL."]
+    if mode == GLMOCR_MODE_OLLAMA and not is_web_url(_build_glmocr_ollama_url(options)):
+        return ["Enter a valid Ollama host or HTTP or HTTPS URL."]
+    if mode == GLMOCR_MODE_SDK_SERVER and not is_web_url(options.normalized_glmocr_sdk_server_url):
+        return ["Enter a valid HTTP or HTTPS URL for the GLM-OCR SDK server."]
     return []
 
 
 def _http_ocr_setup_issues(options: ConversionOptions) -> list[str]:
     if not options.normalized_http_ocr_endpoint:
         return ["HTTP OCR requires an endpoint URL."]
+    if not is_web_url(options.normalized_http_ocr_endpoint):
+        return ["Enter a valid HTTP or HTTPS URL for HTTP OCR."]
     return []
 
 
 def _ocr_provider_label(provider: str) -> str:
-    spec = OCR_PROVIDER_SPECS.get(provider)
-    return spec.label if spec else provider
+    return OCR_PROVIDER_LABELS.get(provider, provider)
 
 
 def _raise_provider_failure(
@@ -640,7 +608,13 @@ def test_ocr_provider_connection(options: ConversionOptions) -> str:
         raise RuntimeError("Enable OCR before testing provider connectivity.")
 
     provider = options.normalized_ocr_provider
+    if provider == OCR_PROVIDER_TESSERACT:
+        return _test_tesseract(options)
+    if provider in readers.LOCAL_READERS:
+        return readers.check_reader(provider)
     if provider == OCR_PROVIDER_AZURE_TESSERACT:
+        if not options.normalized_docintel_endpoint:
+            return _test_tesseract(options)
         auth_method = test_azure_ocr_connection(options)
         return f"Azure OCR connection succeeded with {auth_method} auth."
     if provider == OCR_PROVIDER_HTTP:
@@ -660,6 +634,61 @@ def test_ocr_provider_connection(options: ConversionOptions) -> str:
             )
         return "GLM-OCR Official API key is configured."
     raise RuntimeError(f"Unsupported OCR provider: {provider}")
+
+
+def read_tesseract_page(path: Path, options: ConversionOptions) -> str:
+    """Read the rendered page directly so review can stop the child process."""
+    executable = shutil.which(options.normalized_tesseract_path or "tesseract")
+    if not executable:
+        raise RuntimeError("Tesseract was not found. Set the executable path in Settings.")
+    command = [executable, str(path.resolve()), "stdout"]
+    if options.use_app_tessdata:
+        command.extend(["--tessdata-dir", str(readers.pack_dir())])
+    if options.normalized_ocr_languages:
+        command.extend(["-l", options.normalized_ocr_languages])
+    return readers._run(command, timeout=LOCAL_OCR_TIMEOUT_SECONDS).strip()
+
+
+def _test_tesseract(options: ConversionOptions) -> str:
+    """Check the selected binary on the connection worker without opening a file."""
+    executable = shutil.which(options.normalized_tesseract_path or "tesseract")
+    if not executable:
+        raise RuntimeError("Tesseract was not found. Set the executable path in Settings.")
+    try:
+        # Keep this probe independent of pytesseract's process-wide command and
+        # cached language list. A conversion can be running at the same time.
+        command = [executable, "--list-langs"]
+        if options.use_app_tessdata:
+            command.extend(["--tessdata-dir", str(readers.pack_dir())])
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=OCR_CONNECTION_TEST_TIMEOUT_SECONDS,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Tesseract language check timed out.") from exc
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError("Could not list Tesseract languages. Check the executable and tessdata folder.") from exc
+
+    available = {line.strip() for line in result.stdout.splitlines()}
+    languages = options.normalized_ocr_languages or "eng"
+    codes = languages.split("+")
+    excluded = {code[1:] for code in codes if code.startswith("~")}
+    requested = [code for code in codes if code and not code.startswith("~") and code not in excluded]
+    if not requested:
+        raise RuntimeError("Enter at least one Tesseract language code, such as eng.")
+    missing = [lang for lang in requested if lang not in available]
+    if missing:
+        raise RuntimeError(
+            f"Missing Tesseract language data: {', '.join(missing)}. "
+            "Install the missing packs or change the language codes."
+        )
+    return f"Tesseract found the requested language data ({languages})."
 
 
 def test_http_ocr_connection(options: ConversionOptions) -> str:
@@ -696,13 +725,17 @@ def test_glmocr_ollama_connection(options: ConversionOptions) -> str:
     except ValueError as exc:
         raise RuntimeError("GLM-OCR Ollama returned an invalid /api/tags response.") from exc
 
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+        raise RuntimeError("GLM-OCR Ollama returned an invalid /api/tags response.")
     model = options.normalized_glmocr_ollama_model
     names = {
         str(item.get("name") or item.get("model") or "").strip()
-        for item in payload.get("models", [])
-        if isinstance(item, dict)
+        for item in payload["models"] if isinstance(item, dict)
     }
-    if model not in names:
+    # Ollama interprets an omitted tag as :latest. Keep the generation request
+    # unchanged and never match an explicitly requested tag to a different one.
+    tagged = model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"
+    if model not in names and tagged not in names:
         raise RuntimeError(f"Ollama is reachable, but model `{model}` is not installed.")
     return f"GLM-OCR Ollama is reachable and `{model}` is installed."
 
@@ -724,7 +757,13 @@ def _test_http_endpoint_reachable(
 
     if response.status_code == 404:
         raise RuntimeError(f"{label} responded with 404. Check the configured URL.")
-    if response.status_code >= 500:
+    if response.status_code in {401, 403}:
+        raise RuntimeError(
+            f"{label} rejected the unauthenticated check (HTTP {response.status_code}). "
+            "The check sends no API key or document."
+        )
+    # Some OCR handlers accept only POST and reject the OPTIONS probe.
+    if response.status_code >= 400 and response.status_code != 405:
         raise RuntimeError(f"{label} responded with status {response.status_code}.")
     return f"{label} is reachable."
 
@@ -734,6 +773,7 @@ def convert_file_with_details(
     options: ConversionOptions | None = None,
     *,
     markitdown_session: MarkItDownSession | None = None,
+    page_progress: Callable[[int, int], None] | None = None,
 ) -> ConversionOutcome:
     """Convert a single file to Markdown text and report which backend produced it."""
     effective_options = options or ConversionOptions()
@@ -746,37 +786,67 @@ def convert_file_with_details(
 
     extension = Path(file_path).suffix.lower()
 
+    provider = effective_options.normalized_ocr_provider
+    if (effective_options.ocr_enabled and provider in LOCAL_PROVIDERS
+            and extension in (IMAGE_EXTENSIONS | {PDF_EXTENSION})):
+        if extension == PDF_EXTENSION and effective_options.normalized_preserve_pdf_images:
+            if effective_options.scans_only and provider == readers.VISION:
+                # The automatic reader still applies to images in this same queue.
+                return _convert_pdf_with_preserved_images(file_path, replace(effective_options, ocr_enabled=False))
+            raise ValueError("Turn off Preserve PDF images to use page-based OCR.")
+        path = Path(file_path)
+        version = page_reader.source_version(path)
+
+        def native_page(page_path: Path) -> str:
+            return _convert_with_markitdown_for_session(
+                str(page_path), effective_options, markitdown_session=markitdown_session,
+            )
+
+        tesseract = provider == OCR_PROVIDER_TESSERACT
+        backend = BACKEND_LOCAL if tesseract else provider
+        parts = page_reader.convert_pages(
+            path, backend, scans_only=effective_options.scans_only or tesseract,
+            native_page=native_page, progress=page_progress,
+            read_single=(lambda image: read_tesseract_page(image, effective_options)) if tesseract else None,
+        )
+        if all(p.reader == BACKEND_NATIVE for p in parts):
+            # Leave digital PDFs and their formatting with MarkItDown. It can
+            # produce unpaginated Markdown, so only keep known boundaries.
+            accelerated = _try_digital_conversion(file_path, effective_options, parts, version)
+            if accelerated is not None:
+                return accelerated
+            backend = BACKEND_NATIVE
+            markdown = native_page(path)
+            if len(parts) == 1:
+                parts = (page_reader.Page(markdown, BACKEND_NATIVE),)
+            elif markdown != page_reader.assemble(parts):
+                parts = ()
+        else:
+            markdown = page_reader.assemble(parts)
+        if not markdown.strip():
+            raise ValueError("No text recognised. Check the source or choose another reader and retry.")
+        if page_reader.source_version(path) != version:
+            raise RuntimeError("The source changed during conversion. Open it again.")
+        return ConversionOutcome(markdown, backend=backend, pages=parts, source_version=version)
+
     if extension == PDF_EXTENSION and effective_options.normalized_preserve_pdf_images:
         return _convert_pdf_with_preserved_images(file_path, effective_options)
 
     if extension == PDF_EXTENSION and effective_options.ocr_enabled:
         return _convert_pdf_with_ocr(file_path, effective_options)
 
-    if _should_try_anydoc(file_path, effective_options):
-        anydoc_outcome = _try_convert_with_anydoc(file_path)
-        if anydoc_outcome is not None:
-            return anydoc_outcome
-
-    if extension == PDF_EXTENSION and effective_options.normalized_fast_pdf_conversion:
-        fast_outcome = _try_convert_pdf_with_pdf_inspector(file_path)
-        if fast_outcome is not None:
-            return fast_outcome
+    accelerated = _try_digital_conversion(file_path, effective_options)
+    if accelerated is not None:
+        return accelerated
 
     if extension == DOCX_EXTENSION and effective_options.normalized_preserve_docx_images:
         return _convert_docx_with_preserved_images(file_path, effective_options)
 
-    if not effective_options.ocr_enabled:
-        return ConversionOutcome(
-            markdown=_convert_with_markitdown_for_session(
-                file_path,
-                effective_options,
-                markitdown_session=markitdown_session,
-            ),
-            backend=BACKEND_NATIVE,
-        )
-
     if extension in IMAGE_EXTENSIONS:
-        return _convert_image_with_ocr(file_path, effective_options, extension)
+        if effective_options.ocr_enabled:
+            return _convert_image_with_ocr(file_path, effective_options, extension)
+        if Path(file_path).is_file():
+            raise ValueError("Choose a text reader to extract text from images, then retry.")
 
     return ConversionOutcome(
         markdown=_convert_with_markitdown_for_session(
@@ -788,7 +858,34 @@ def convert_file_with_details(
     )
 
 
-def _try_convert_pdf_with_pdf_inspector(file_path: str) -> ConversionOutcome | None:
+def _try_digital_conversion(
+    file_path: str,
+    options: ConversionOptions,
+    embedded: tuple[page_reader.Page, ...] | None = None,
+    version: tuple[int, int, int] | None = None,
+) -> ConversionOutcome | None:
+    """Apply digital converters after routing scans, even in a mixed queue."""
+    path = Path(file_path)
+    pdf = path.suffix.lower() == PDF_EXTENSION
+    if pdf and version is None and path.is_file():
+        version = page_reader.source_version(path)
+    outcome = _try_convert_with_anydoc(file_path) if _should_try_anydoc(file_path, options) else None
+    if not pdf:
+        return outcome
+    if version is not None and embedded is None:
+        embedded = page_reader.embedded_pdf_pages(path)
+    if outcome is None and options.normalized_fast_pdf_conversion:
+        outcome = _try_convert_pdf_with_pdf_inspector(file_path, embedded)
+    if version is not None and page_reader.source_version(path) != version:
+        raise RuntimeError("The source changed during conversion. Open it again.")
+    if outcome is not None and outcome.pages:
+        return replace(outcome, source_version=version)
+    return outcome
+
+
+def _try_convert_pdf_with_pdf_inspector(
+    file_path: str, embedded: tuple[page_reader.Page, ...] | None,
+) -> ConversionOutcome | None:
     """Return a trusted fast PDF result, or None so the established path can continue.
 
     pdf-inspector is deliberately an opt-in accelerator. It only takes ownership
@@ -849,7 +946,14 @@ def _try_convert_pdf_with_pdf_inspector(file_path: str) -> ConversionOutcome | N
         logging.warning("Fast PDF conversion fell back: pdf-inspector returned no Markdown")
         return None
 
-    return ConversionOutcome(markdown=markdown, backend=BACKEND_PDF_INSPECTOR)
+    parts = ()
+    if embedded:
+        parts = page_reader.fast_pdf_pages(Path(file_path), embedded)
+        markdown = page_reader.assemble(parts)
+        if not markdown.strip():
+            raise ValueError("Fast PDF found no text. Turn off Fast PDF and retry.")
+
+    return ConversionOutcome(markdown=markdown, backend=BACKEND_PDF_INSPECTOR, pages=parts)
 
 
 def _should_try_anydoc(file_path: str, options: ConversionOptions) -> bool:
@@ -1021,6 +1125,10 @@ def _convert_pdf_with_ocr(
             provider,
         )
     except Exception as exc:
+        from markitdown import ResourceLimitExceeded
+
+        if isinstance(exc, ResourceLimitExceeded):
+            raise
         fallback_provider = options.normalized_ocr_fallback_provider
         if fallback_provider in {OCR_PROVIDER_NONE, provider}:
             if provider == OCR_PROVIDER_AZURE_TESSERACT:
@@ -1076,6 +1184,7 @@ def _convert_pdf_with_preserved_images(
 
     plugin_ocr_enabled = (
         options.ocr_enabled
+        and not options.use_app_tessdata  # The image plugin accepts only system language data.
         and options.normalized_ocr_provider == OCR_PROVIDER_AZURE_TESSERACT
     )
     result = convert_pdf(
@@ -1317,10 +1426,15 @@ def _convert_pdf_with_azure_tesseract_ocr(
     file_path: str,
     options: ConversionOptions,
 ) -> ConversionOutcome:
+    from markitdown import ResourceLimitExceeded
+
     native_error: Exception | None = None
     native_markdown = ""
     try:
         native_markdown = _convert_with_markitdown(file_path, options)
+    except ResourceLimitExceeded:
+        # A document budget is a hard stop, not a reason to send it to Azure.
+        raise
     except Exception as exc:
         native_error = exc
 
@@ -1346,6 +1460,8 @@ def _convert_pdf_with_azure_tesseract_ocr(
             )
             if markdown.strip():
                 return ConversionOutcome(markdown=markdown, backend=BACKEND_AZURE)
+        except ResourceLimitExceeded:
+            raise
         except Exception as exc:
             docintel_error = exc
 
@@ -1420,18 +1536,19 @@ def _convert_with_markitdown(
     use_docintel: bool = False,
     markitdown_session: MarkItDownSession | None = None,
 ) -> str:
-    if markitdown_session is not None:
-        md = markitdown_session.get(options, use_docintel=use_docintel)
-    else:
-        # Delay heavy imports until conversion is requested.
-        from markitdown import MarkItDown
+    session = markitdown_session or MarkItDownSession()
+    md = session.get(options, use_docintel=use_docintel)
+    if not use_docintel and Path(file_path).suffix.lower() == PDF_EXTENSION:
+        from markitdown import PdfLimits, ResourceLimitExceeded
 
-        kwargs: dict[str, object] = {}
-        if use_docintel and options.normalized_docintel_endpoint:
-            kwargs["docintel_endpoint"] = options.normalized_docintel_endpoint
-            kwargs["docintel_credential"], _auth_method = _build_docintel_credential()
-        md = MarkItDown(**kwargs)
-    result = md.convert(file_path)
+        # Allow larger local documents while keeping the upstream glyph and
+        # output budgets. Leave cloud and archive conversions at their defaults.
+        limits = PdfLimits(max_input_bytes=256 * 1024 * 1024)
+        if Path(file_path).stat().st_size > limits.max_input_bytes:
+            raise ResourceLimitExceeded("This PDF exceeds 256 MiB. Split it before converting.")
+        result = md.convert(file_path, pdf_limits=limits)
+    else:
+        result = md.convert(file_path)
     return result.markdown or ""
 
 
@@ -1590,8 +1707,10 @@ def _convert_with_http_ocr(file_path: str, options: ConversionOptions) -> str:
 
 
 def _extract_http_ocr_response_text(response: requests.Response) -> str:
-    content_type = response.headers.get("content-type", "").lower()
-    if "application/json" not in content_type:
+    content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type in {"text/html", "application/xhtml+xml"}:
+        raise RuntimeError("HTTP OCR returned HTML. Check the endpoint and authentication.")
+    if content_type != "application/json" and not content_type.endswith("+json"):
         return response.text.strip()
 
     try:
@@ -1600,34 +1719,44 @@ def _extract_http_ocr_response_text(response: requests.Response) -> str:
         raise RuntimeError("HTTP OCR returned an invalid JSON response.") from exc
 
     extracted = _find_text_in_http_ocr_payload(payload)
-    if extracted is None:
-        raise RuntimeError(
-            "HTTP OCR JSON response did not include markdown, text, result, content, or output."
-        )
+    if not extracted:
+        raise RuntimeError("HTTP OCR returned no usable document text or complete set of pages.")
     return extracted.strip()
 
 
-def _find_text_in_http_ocr_payload(payload: object) -> str | None:
+def _find_text_in_http_ocr_payload(payload: object, *, page_number: int | None = None) -> str | None:
+    """Distinguish a blank page ("") from a response with no text field (None)."""
     if isinstance(payload, str):
-        return payload if payload.strip() else None
-    if isinstance(payload, dict):
-        for key in ("markdown", "text", "result", "content", "output"):
-            value = payload.get(key)
-            if isinstance(value, str) and value.strip():
-                return value
-            if isinstance(value, (dict, list)):
-                nested = _find_text_in_http_ocr_payload(value)
-                if nested is not None:
-                    return nested
-        return None
+        return payload if payload.strip() else ""
     if isinstance(payload, list):
+        items = (_find_text_in_http_ocr_payload(item, page_number=page_number) for item in payload)
+        return "\n\n".join(item for item in items if item) or None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("error"):
+        location = f"on page {page_number}" if page_number else "while processing the document"
+        raise RuntimeError(f"HTTP OCR reported an error {location}.")
+
+    # Prefer formatted document text, but still inspect nested results for
+    # failed pages before accepting what may be a partial document.
+    text = None
+    for key in ("markdown", "text", "result", "content", "output"):
+        if key in payload:
+            value = _find_text_in_http_ocr_payload(payload[key], page_number=page_number)
+            if not text and value is not None:
+                text = value
+
+    pages = payload.get("pages")
+    if isinstance(pages, list):
         parts = [
-            value
-            for value in (_find_text_in_http_ocr_payload(item) for item in payload)
-            if value
+            _find_text_in_http_ocr_payload(page, page_number=number)
+            for number, page in enumerate(pages, 1)
         ]
-        return "\n\n".join(parts) if parts else None
-    return None
+        # A metadata-only page list is not a source of document text. An
+        # aggregate elsewhere in the response may still be valid.
+        if not text and None not in parts:
+            return "\n\n".join(part for part in parts if part) or None
+    return text
 
 
 def _iter_glmocr_ollama_images(file_path: str):
@@ -1722,14 +1851,18 @@ def _call_glmocr_ollama(image, options: ConversionOptions) -> str:
     except ValueError as exc:
         raise RuntimeError("GLM-OCR Ollama returned an invalid JSON response.") from exc
 
+    if not isinstance(result, dict):
+        raise RuntimeError("GLM-OCR Ollama returned an invalid JSON response.")
     if result.get("error"):
         raise RuntimeError(f"GLM-OCR Ollama error: {result['error']}")
+    if result.get("done") is False or result.get("done_reason") == "length":
+        raise RuntimeError("GLM-OCR Ollama returned incomplete text. Try a smaller page or image.")
 
     markdown = result.get("response")
-    if markdown is None:
+    if not isinstance(markdown, str):
         raise RuntimeError("GLM-OCR Ollama response did not include output text.")
 
-    return str(markdown)
+    return markdown
 
 
 def _build_glmocr_ollama_url(options: ConversionOptions) -> str:
@@ -1874,94 +2007,47 @@ def _run_tesseract_ocr(image, options: ConversionOptions) -> str:
     kwargs: dict[str, object] = {"timeout": LOCAL_OCR_TIMEOUT_SECONDS}
     if options.normalized_ocr_languages:
         kwargs["lang"] = options.normalized_ocr_languages
+        if options.use_app_tessdata:
+            if sys.platform == "win32":
+                # pytesseract retains literal quotes in Windows config paths.
+                # Pass a single argument directly, including any spaces.
+                buffer = BytesIO()
+                image.save(buffer, format="PNG")
+                proc = subprocess.run(
+                    [pytesseract.pytesseract.tesseract_cmd, "stdin", "stdout",
+                     "--tessdata-dir", str(readers.pack_dir()), "-l", options.normalized_ocr_languages],
+                    input=buffer.getvalue(), capture_output=True, timeout=LOCAL_OCR_TIMEOUT_SECONDS,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if proc.returncode:
+                    raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip() or "Tesseract failed.")
+                return proc.stdout.decode("utf-8").strip()
+            kwargs["config"] = f'--tessdata-dir "{readers.pack_dir()}"'
 
     try:
+        # Some macOS Tesseract builds cannot read pytesseract's /tmp paths.
+        # Resolve the input locally without changing the process-wide tempdir.
+        if sys.platform == "darwin" and Path(tempfile.gettempdir()).is_relative_to("/tmp"):
+            with tempfile.TemporaryDirectory(prefix="markitdown-ocr-") as folder:
+                source = Path(folder).resolve() / "page.png"
+                image.save(source, format="PNG")
+                return str(pytesseract.image_to_string(str(source), **kwargs)).strip()
         return str(pytesseract.image_to_string(image, **kwargs)).strip()
-    except Exception as exc:
-        raise RuntimeError(
-            "Local OCR failed. Install Tesseract or set its path in Settings."
-        ) from exc
+    except pytesseract.TesseractNotFoundError as exc:
+        raise RuntimeError("Install Tesseract or set its executable path in Settings.") from exc
+    except pytesseract.TesseractError as exc:
+        if "Failed loading language" in str(exc) or "Error opening data file" in str(exc):
+            languages = options.normalized_ocr_languages or "eng"
+            raise RuntimeError(
+                f"Tesseract could not load language data for {languages}. "
+                "Check the installed language packs."
+            ) from exc
+        raise RuntimeError(f"Tesseract failed: {exc}") from exc
 
 
-class ConversionWorker(QThread):
-    progress = Signal(int, str)
-    itemStarted = Signal(str)
-    itemFinished = Signal(str, object, bool)
-    finished = Signal(dict)
-    error = Signal(str)
-
-    def __init__(
-        self,
-        files: list[str],
-        batch_size: int,
-        options: ConversionOptions | None = None,
-    ):
-        super().__init__()
-        self.files = files
-        # Retained for callers/settings profiles created before serial scheduling.
-        # A batch boundary never produced concurrency, so it no longer affects work.
-        self.batch_size = batch_size
-        self.options = options or ConversionOptions()
-        self.failed_files: set[str] = set()
-        self.unattempted_files: set[str] = set()
-        self.processing_backends: dict[str, str] = {}
-        self.is_paused = False
-        self.is_cancelled = False
-
-    def run(self) -> None:
-        results: dict[str, ConversionOutcome] = {}
-        self.failed_files = set()
-        self.unattempted_files = set()
-        self.processing_backends = {}
-        markitdown_session = MarkItDownSession()
-        defuddle_rate_limited = False
-
-        for index, file_path in enumerate(self.files):
-            while self.is_paused:
-                if self.is_cancelled:
-                    break
-                self.msleep(100)
-            if self.is_cancelled:
-                break
-
-            failed = False
-            if defuddle_rate_limited and is_web_url(file_path):
-                failed = True
-                self.failed_files.add(file_path)
-                self.unattempted_files.add(file_path)
-                outcome = ConversionOutcome(
-                    markdown=format_conversion_error(
-                        file_path,
-                        RuntimeError(
-                            "Not attempted because Defuddle rate-limited an earlier URL. Retry this URL later."
-                        ),
-                    )
-                )
-                results[file_path] = outcome
-                self.itemFinished.emit(file_path, outcome, failed)
-                progress = int((index + 1) / len(self.files) * 100)
-                self.progress.emit(progress, file_path)
-                continue
-
-            self.itemStarted.emit(file_path)
-            try:
-                outcome = convert_file_with_details(
-                    file_path,
-                    self.options,
-                    markitdown_session=markitdown_session,
-                )
-                results[file_path] = outcome
-                self.processing_backends[file_path] = outcome.backend
-            except Exception as exc:
-                failed = True
-                self.failed_files.add(file_path)
-                if isinstance(exc, DefuddleRateLimitError):
-                    defuddle_rate_limited = True
-                outcome = ConversionOutcome(markdown=format_conversion_error(file_path, exc))
-                results[file_path] = outcome
-
-            self.itemFinished.emit(file_path, outcome, failed)
-            progress = int((index + 1) / len(self.files) * 100)
-            self.progress.emit(progress, file_path)
-
-        self.finished.emit(results)
+def __getattr__(name: str):
+    """Keep the original worker import available to existing GUI callers."""
+    if name == "ConversionWorker":
+        from markitdowngui.ui_qml.conversion_worker import ConversionWorker
+        return ConversionWorker
+    raise AttributeError(name)

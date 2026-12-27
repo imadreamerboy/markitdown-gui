@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QSettings, QTimer, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QImage, QTextDocument
 from PySide6.QtTest import QTest
 
@@ -163,6 +163,7 @@ def _wait_until(predicate, timeout_ms: int = 2000) -> bool:
 
 @pytest.fixture
 def controller(tmp_path):
+    _ensure_gui_app()
     controller = AppController()
     settings = SettingsManager()
     settings.settings = QSettings(
@@ -170,7 +171,11 @@ def controller(tmp_path):
         QSettings.Format.IniFormat,
     )
     controller.settings = settings
-    return controller
+    yield controller
+    # Test callbacks can create reference cycles. A later conversion worker
+    # may trigger garbage collection, so destroy native objects here on the GUI thread.
+    controller.deleteLater()
+    QCoreApplication.sendPostedEvents(controller, QEvent.Type.DeferredDelete)
 
 
 def _complete_results(
@@ -400,56 +405,42 @@ def test_controller_clearing_queue_forgets_folder_inputs(controller, tmp_path):
     )
 
 
-def test_controller_folder_inputs_wait_for_unsaved_result_confirmation(controller, tmp_path):
+def test_controller_add_folders_retains_unsaved_results_and_labels(controller, tmp_path):
     existing = str(tmp_path / "existing.pdf")
     controller.addFiles([existing])
-    _complete_results(
-        controller,
-        {existing: ConversionOutcome("# Existing", backend="native")},
-    )
+    _complete_results(controller, {existing: ConversionOutcome("# Existing")})
     root = _build_folder_inputs(tmp_path)
     requests: list[str] = []
     controller.discardResultsRequested.connect(requests.append)
 
-    assert controller.addFolders([str(root)]) is False
+    assert controller.addFolders([str(root)]) is True
 
-    assert requests == ["add inputs to the queue"]
-    assert controller.queue_model.sources() == [existing]
-    assert controller._folder_inputs == {}
-
-    controller.discardPendingResults()
-
-    assert requests == ["add inputs to the queue"]
-    assert str(root / "b" / "report.pdf") in controller.queue_model.sources()
+    assert requests == []
+    assert controller.selectedMarkdown == "# Existing"
+    assert controller.hasUnsavedSuccessfulResults
+    assert controller.pendingCount == 3
+    assert controller.queue_model.sources()[0] == existing
+    assert str(root / "b" / "report.pdf") in controller.queue_model.pending_sources()
     assert controller._folder_inputs[str(root / "b" / "report.pdf")] == str(root)
 
 
-def test_controller_add_url_waits_for_discard_confirmation(controller, tmp_path):
+def test_controller_add_url_preserves_results_and_announces_once(controller, tmp_path):
     source = str(tmp_path / "existing.pdf")
     url = "https://example.com/article"
     controller.addFiles([source])
-    _complete_results(
-        controller,
-        {source: ConversionOutcome("# Existing", backend="native")},
-    )
+    _complete_results(controller, {source: ConversionOutcome("# Existing")})
     requests: list[str] = []
     queued_urls: list[str] = []
     controller.discardResultsRequested.connect(requests.append)
     controller.urlQueued.connect(queued_urls.append)
 
+    assert controller.addUrl(url) is True
     assert controller.addUrl(url) is False
-    assert requests == ["add inputs to the queue"]
-    assert queued_urls == []
-
-    controller.cancelPendingResultDiscard()
-
-    assert controller.queue_model.sources() == [source]
-    assert queued_urls == []
-
-    assert controller.addUrl(url) is False
-    controller.discardPendingResults()
-
+    assert requests == []
     assert controller.queue_model.sources() == [source, url]
+    assert controller.queue_model.pending_sources() == [url]
+    assert controller.selectedMarkdown == "# Existing"
+    assert controller.hasUnsavedSuccessfulResults
     assert queued_urls == [url]
 
 
@@ -516,34 +507,22 @@ def test_controller_batch_and_single_url_enforce_100_url_cap(controller):
     ]
 
 
-def test_controller_batch_urls_wait_for_unsaved_result_confirmation(controller, tmp_path):
+def test_controller_batch_urls_keep_prior_results(controller, tmp_path):
     source = str(tmp_path / "existing.pdf")
     controller.addFiles([source])
-    _complete_results(
-        controller,
-        {source: ConversionOutcome("# Existing", backend="native")},
-    )
+    _complete_results(controller, {source: ConversionOutcome("# Existing")})
     completed: list[bool] = []
     discard_requests: list[str] = []
     controller.batchUrlsQueued.connect(lambda: completed.append(True))
     controller.discardResultsRequested.connect(discard_requests.append)
 
-    assert controller.addBatchUrls("https://example.com/one\nhttps://example.com/two") is False
-    assert controller.queue_model.sources() == [source]
-    assert completed == []
-    assert discard_requests == ["add URLs to the queue"]
-
-    controller.cancelPendingResultDiscard()
-    assert controller.queue_model.sources() == [source]
-
-    assert controller.addBatchUrls("https://example.com/one\nhttps://example.com/two") is False
-    controller.discardPendingResults()
-
-    assert controller.queue_model.sources() == [
-        source,
-        "https://example.com/one",
-        "https://example.com/two",
-    ]
+    urls = ["https://example.com/one", "https://example.com/two"]
+    assert controller.addBatchUrls("\n".join(urls)) is True
+    assert controller.queue_model.sources() == [source, *urls]
+    assert controller.queue_model.pending_sources() == urls
+    assert controller.selectedMarkdown == "# Existing"
+    assert controller.hasUnsavedSuccessfulResults
+    assert discard_requests == []
     assert completed == [True]
 
 
@@ -1170,6 +1149,13 @@ def test_controller_manual_update_check_reports_error(controller, monkeypatch):
     assert messages == [("error", "Network unavailable")]
 
 
+def test_new_server_choice_does_not_enable_a_second_provider(controller):
+    controller.setReaderChoice("http")
+    assert controller.readerMaySendFiles
+    assert controller.ocrFallbackProvider == "none"
+    assert controller._build_conversion_options().normalized_ocr_fallback_provider == "none"
+
+
 def test_controller_exposes_ocr_fallback_provider(controller):
     controller.setOcrFallbackProvider("none")
     assert controller.ocrFallbackProvider == "none"
@@ -1215,7 +1201,10 @@ def test_controller_preserves_different_ocr_fallback(controller):
 def test_controller_exposes_ocr_provider_options_and_http_settings(controller):
     provider_ids = [option["id"] for option in controller.ocrProviderOptions]
 
-    assert provider_ids == ["azure_tesseract", "glmocr", "http"]
+    assert provider_ids == ["vision", "docling", "tesseract", "azure_tesseract", "glmocr", "http"]
+    assert [option["id"] for option in controller.ocrProviderOptions if option["local"]] == [
+        "vision", "docling", "tesseract",
+    ]
 
     controller.setHttpOcrEndpoint(" http://localhost:8000/ocr ")
     controller.setHttpOcrModel(" surya ")
@@ -1353,7 +1342,7 @@ def test_controller_runs_ocr_setup_actions(controller, monkeypatch):
 
 def test_controller_validates_ocr_setup(controller, monkeypatch):
     messages: list[tuple[str, str]] = []
-    controller.toastRequested.connect(lambda kind, message: messages.append((kind, message)))
+    controller.ocrCheckFinished.connect(lambda kind, message: messages.append((kind, message)))
     monkeypatch.setattr(
         "markitdowngui.ui_qml.controller.validate_ocr_setup",
         lambda _options: SimpleNamespace(ok=True, message="OCR settings look ready."),
@@ -1366,7 +1355,7 @@ def test_controller_validates_ocr_setup(controller, monkeypatch):
 
 def test_controller_reports_ocr_validation_error(controller, monkeypatch):
     messages: list[tuple[str, str]] = []
-    controller.toastRequested.connect(lambda kind, message: messages.append((kind, message)))
+    controller.ocrCheckFinished.connect(lambda kind, message: messages.append((kind, message)))
     monkeypatch.setattr(
         "markitdowngui.ui_qml.controller.validate_ocr_setup",
         lambda _options: SimpleNamespace(ok=False, message="HTTP OCR requires an endpoint URL."),
@@ -1427,7 +1416,7 @@ def test_controller_preflights_only_failed_inputs_before_retry(controller, monke
         failed_sources={url_source},
     )
     controller.setOcrEnabled(True)
-    starts: list[dict[str, bool]] = []
+    starts: list[dict[str, list[str]]] = []
     monkeypatch.setattr(
         "markitdowngui.ui_qml.controller.validate_ocr_setup",
         lambda _options: pytest.fail("the failed URL does not need OCR setup"),
@@ -1440,8 +1429,8 @@ def test_controller_preflights_only_failed_inputs_before_retry(controller, monke
 
     controller.retryFailedResults()
 
-    assert controller.queue_model.sources() == [url_source]
-    assert starts == [{"preserve_results": True, "preflight_validated": True}]
+    assert controller.queue_model.sources() == [pdf_source, url_source]
+    assert starts == [{"sources": [url_source]}]
 
 
 @pytest.mark.parametrize(
@@ -1465,12 +1454,12 @@ def test_controller_tests_ocr_connection_without_blocking_ui(
 ):
     _ensure_gui_app()
     messages: list[tuple[str, str]] = []
-    running_at_toast: list[bool] = []
+    running_at_feedback: list[bool] = []
     running_changes: list[bool] = []
-    controller.toastRequested.connect(
+    controller.ocrCheckFinished.connect(
         lambda kind, message: (
             messages.append((kind, message)),
-            running_at_toast.append(controller.ocrConnectionTestRunning),
+            running_at_feedback.append(controller.ocrConnectionTestRunning),
         )
     )
     controller.ocrConnectionTestChanged.connect(
@@ -1518,8 +1507,29 @@ def test_controller_tests_ocr_connection_without_blocking_ui(
         ("success", "OCR connection test already running."),
         expected_message,
     ]
-    assert running_at_toast == [True, True]
+    assert running_at_feedback == [True, True]
     assert running_changes == [True, False]
+
+
+def test_finished_ocr_check_does_not_endorse_a_different_endpoint(controller, monkeypatch):
+    controller.setOcrEnabled(True)
+    controller.setOcrProvider("http")
+    controller.setHttpOcrEndpoint("https://old.invalid/ocr")
+    messages = []
+    controller.ocrCheckFinished.connect(lambda kind, message: messages.append((kind, message)))
+    release = Event()
+
+    def delayed_check(options):
+        assert options.http_ocr_endpoint == "https://old.invalid/ocr"
+        assert release.wait(2)
+        return "Old endpoint is ready"
+
+    monkeypatch.setattr("markitdowngui.ui_qml.controller.test_ocr_provider_connection", delayed_check)
+    controller.testOcrConnection()
+    controller.setHttpOcrEndpoint("https://new.invalid/ocr")
+    release.set()
+    assert _wait_until(lambda: not controller.ocrConnectionTestRunning)
+    assert messages == []
 
 
 def test_controller_exposes_diagnostic_readiness_items(controller, monkeypatch):
@@ -1569,6 +1579,18 @@ def test_controller_diagnostic_readiness_updates_after_ocr_change(controller):
     assert by_label["OCR"]["status"] == "Ready"
     assert by_label["OCR"]["severity"] == "ok"
     assert changes
+
+
+def test_digital_pdf_options_leave_the_reader_for_scans_enabled(controller, monkeypatch):
+    monkeypatch.setattr("markitdowngui.core.readers.setup_error", lambda _: "")
+    controller.setReaderChoice("none")
+    controller.setFastPdfConversion(True)
+    controller.setAnydocDefaultEnabled(True)
+    controller.setReaderChoice("vision")
+    options = controller._build_conversion_options()
+    assert controller.quickVision and controller.readerChoice == "vision"
+    assert options.ocr_enabled and options.scans_only and options.ocr_provider == "vision"
+    assert options.fast_pdf_conversion and options.anydoc_conversion
 
 
 def test_controller_builds_fast_pdf_conversion_option(controller):
@@ -2006,6 +2028,7 @@ def test_controller_blocks_source_update_while_packaged_update_runs(
 
 
 def test_controller_copies_diagnostics(controller, monkeypatch):
+    controller.setReaderChoice("none")
     messages: list[tuple[str, str]] = []
     copied: list[str] = []
     controller.toastRequested.connect(lambda kind, message: messages.append((kind, message)))
@@ -2276,35 +2299,31 @@ def test_controller_locks_queue_mutations_while_converting(controller, tmp_path)
     ]
 
 
-def test_controller_add_files_requires_discarding_unsaved_results(controller, tmp_path):
+def test_controller_only_converts_new_inputs_and_keeps_unsaved_results(
+    controller, monkeypatch, tmp_path,
+):
     source_a = str(tmp_path / "a.pdf")
     source_b = str(tmp_path / "b.pdf")
     controller.addFiles([source_a])
-    _complete_results(
-        controller,
-        {source_a: ConversionOutcome("# Converted", backend="native")},
-    )
+    _complete_results(controller, {source_a: ConversionOutcome("# Converted")})
     requests: list[str] = []
     controller.discardResultsRequested.connect(requests.append)
+    starts = []
+    monkeypatch.setattr(controller, "_start_conversion", lambda **kw: starts.append(kw))
 
-    controller.addFiles([source_b])
+    controller.addFiles([source_a, source_b])
+    controller.convert()
 
-    assert requests == ["add inputs to the queue"]
+    assert requests == []
+    assert starts == [{"sources": [source_b]}]
     assert controller.hasUnsavedSuccessfulResults is True
-    assert controller.result_model.rowCount() == 1
-    assert controller.queue_model.sources() == [source_a]
-
-    controller.cancelPendingResultDiscard()
-
-    assert controller.result_model.rowCount() == 1
-    assert controller.queue_model.sources() == [source_a]
-
-    controller.addFiles([source_b])
-    controller.discardPendingResults()
-
-    assert controller.result_model.rowCount() == 0
-    assert controller.selectedResultIndex == -1
+    assert controller.selectedMarkdown == "# Converted"
     assert controller.queue_model.sources() == [source_a, source_b]
+    controller.removeQueued(1)
+    assert requests == []
+    assert controller.pendingCount == 0
+    assert controller.selectedMarkdown == "# Converted"
+    assert controller.hasUnsavedSuccessfulResults
 
 
 def test_controller_remove_queued_requires_discarding_unsaved_results(controller, tmp_path):
@@ -2316,11 +2335,11 @@ def test_controller_remove_queued_requires_discarding_unsaved_results(controller
         {source_a: ConversionOutcome("# Converted", backend="native")},
     )
     requests: list[str] = []
-    controller.discardResultsRequested.connect(requests.append)
+    controller.discardInputRequested.connect(requests.append)
 
     controller.removeQueued(0)
 
-    assert requests == ["change the queue"]
+    assert requests == ["a.pdf"]
     assert controller.result_model.rowCount() == 1
     assert controller.queue_model.sources() == [source_a, source_b]
 
@@ -2358,6 +2377,7 @@ def test_controller_clear_empty_queue_invalidates_stale_results(controller):
     controller.result_model.set_results(
         {"C:/tmp/a.pdf": ConversionOutcome("# Converted", backend="native")}
     )
+    controller.result_model.record_exports({"report.md": {"C:/tmp/a.pdf"}})
     controller.selectResult(0)
 
     controller.clearQueue()
@@ -2379,7 +2399,7 @@ def test_controller_back_to_queue_requires_discarding_unsaved_results(controller
 
     controller.backToQueue()
 
-    assert requests == ["return to the queue"]
+    assert requests == ["reset the results"]
     assert controller.hasResults is True
     assert controller.queue_model.sources() == [source]
 
@@ -2446,7 +2466,6 @@ def test_controller_stops_active_conversion_before_discarding_for_close(
     controller.result_model.set_results(
         {source: ConversionOutcome("# Converted", backend="native")}
     )
-    controller._unsaved_result_sources.add(source)
     controller._temp_asset_root = "C:/tmp/markitdown-assets"
     events: list[str] = []
     running = {"value": True}
@@ -2625,13 +2644,12 @@ def test_controller_copy_image_error_leaves_clipboard_unchanged(
     ]
 
 
-def test_controller_copy_without_assets_preserves_existing_behaviour(
+def test_controller_copy_preserves_markdown_indentation_and_hard_breaks(
     controller,
     monkeypatch,
 ):
-    controller.result_model.set_results(
-        {"report.md": ConversionOutcome("  # Report\n\nBody  ")}
-    )
+    markdown = "    print('indented code')\n\nFirst line  \nSecond line  \n"
+    controller.result_model.set_results({"report.md": ConversionOutcome(markdown)})
     controller._selected_result_index = 0
     copied: list[str] = []
     monkeypatch.setattr(
@@ -2642,7 +2660,8 @@ def test_controller_copy_without_assets_preserves_existing_behaviour(
     assert controller.selectedResultHasLocalImageAssets is False
     controller.copySelectedMarkdown()
 
-    assert copied == ["# Report\n\nBody"]
+    controller.copyIncludedMarkdown(True)
+    assert copied == [markdown, markdown]
 
 
 def test_controller_copies_failed_result_details_directly(controller, monkeypatch):
@@ -2807,7 +2826,7 @@ def test_controller_save_separate_reports_partial_save_failures(controller, tmp_
 
     controller.saveSeparateOutputs(str(output_dir))
 
-    assert messages == [("error", "Saved 1 file; 1 file failed to save.")]
+    assert messages == [("error", "Saved 1 of 2 files.\nCould not save fail.pdf. disk full")]
     assert controller.hasUnsavedSuccessfulResults is True
 
 
@@ -2938,7 +2957,7 @@ def test_controller_save_all_reports_partial_save_failures(controller, tmp_path,
 
     controller.saveAllResultsToFolder(str(output_dir))
 
-    assert messages == [("error", "Saved 1 file; 1 file failed to save.")]
+    assert messages == [("error", "Saved 1 of 2 files.\nCould not save fail.pdf. disk full")]
     assert controller.hasUnsavedSuccessfulResults is True
 
 
@@ -3145,6 +3164,28 @@ def test_controller_exposes_completed_items_before_the_worker_finishes(controlle
     assert controller.hasUnsavedSuccessfulResults is True
 
 
+@pytest.mark.parametrize("failed", [False, True])
+def test_pausing_between_files_does_not_leave_the_completed_input_active(controller, failed):
+    controller.addFiles(["first.pdf", "second.txt"])
+    controller.worker = SimpleNamespace(is_paused=False)
+    controller._converting = True
+    controller._total_count = 2
+    controller._handle_item_started("first.pdf")
+    assert controller.activeSource == "first.pdf"
+    controller.togglePause()
+    controller._handle_item_finished("first.pdf", ConversionOutcome("First"), failed)
+    controller._handle_progress(50, "first.pdf")
+    assert controller.activeSource == ""
+    assert controller.paused and controller.statusText == "Paused"
+    assert controller.completedCount == 1
+    queue = controller.queue_model
+    assert queue.index(0, 0).data(queue.StatusRole) == ("failed" if failed else "ready")
+    assert queue.index(1, 0).data(queue.StatusRole) == "pending"
+    controller.togglePause()
+    controller._handle_item_started("second.txt")
+    assert controller.activeSource == "second.txt"
+
+
 def test_controller_finished_status_reports_all_failed(controller):
     messages: list[tuple[str, str]] = []
     controller.toastRequested.connect(
@@ -3172,7 +3213,7 @@ def test_controller_retries_failed_results_without_discarding_successes(
     messages: list[tuple[str, str]] = []
     changes: list[str] = []
     requests: list[str] = []
-    starts: list[dict[str, bool]] = []
+    starts: list[dict[str, list[str]]] = []
     controller.toastRequested.connect(
         lambda kind, message: messages.append((kind, message))
     )
@@ -3185,7 +3226,8 @@ def test_controller_retries_failed_results_without_discarding_successes(
         "_start_conversion",
         lambda **kwargs: starts.append(kwargs),
     )
-    controller.addFiles(["C:/tmp/original.pdf"])
+    sources = ["C:/tmp/ok.pdf", "C:/tmp/broken-a.pdf", "https://example.com/broken"]
+    controller.addFiles(sources)
     changes.clear()
     _complete_results(
         controller,
@@ -3207,18 +3249,25 @@ def test_controller_retries_failed_results_without_discarding_successes(
     controller.retryFailedResults()
 
     assert requests == []
-    assert controller.queue_model.sources() == [
-        "C:/tmp/broken-a.pdf",
-        "https://example.com/broken",
-    ]
-    assert controller.hasResults is True
-    assert controller.hasFailedResults is False
-    assert controller.result_model.item_at(0).source == "C:/tmp/ok.pdf"
-    assert controller.selectedResultIndex == 0
+    assert controller.queue_model.sources() == sources
+    assert controller.resultCount == 3
+    assert controller.failedResultCount == 2
+    assert controller.selectedResultIndex == 1
     assert controller.hasUnsavedSuccessfulResults is True
-    assert starts == [{"preserve_results": True, "preflight_validated": True}]
+    assert starts == [{"sources": sources[1:]}]
     assert messages == [("success", "Retrying 2 failed inputs.")]
-    assert changes == ["queue", "results", "selected"]
+    assert changes == []
+
+    # Stopping after the first retry keeps the original ordering and the
+    # untouched failure can still be retried.
+    controller._cancel_requested = True
+    _complete_results(controller, {sources[1]: ConversionOutcome("Fixed")})
+    assert controller.selectedMarkdown == "Fixed"
+    assert controller.failedResultCount == 1
+    assert controller.exportCount == 2
+    assert [item.source for item in controller.result_model.items()] == sources
+    controller.retryFailedResults()
+    assert starts[-1] == {"sources": sources[2:]}
 
 
 def test_controller_retry_failed_results_reports_when_none_failed(controller):
@@ -3245,13 +3294,13 @@ def test_controller_can_save_retained_successes_while_retrying_failures(
     tmp_path,
 ):
     output_path = tmp_path / "converted.md"
-    starts: list[dict[str, bool]] = []
+    starts: list[dict[str, list[str]]] = []
     monkeypatch.setattr(
         controller,
         "_start_conversion",
         lambda **kwargs: starts.append(kwargs),
     )
-    controller.addFiles(["C:/tmp/original.pdf"])
+    controller.addFiles(["C:/tmp/ok.pdf", "C:/tmp/broken.pdf"])
     _complete_results(
         controller,
         {
@@ -3267,9 +3316,9 @@ def test_controller_can_save_retained_successes_while_retrying_failures(
 
     assert requests == []
     assert controller.hasResults is True
-    assert controller.hasFailedResults is False
-    assert controller.queue_model.sources() == ["C:/tmp/broken.pdf"]
-    assert starts == [{"preserve_results": True, "preflight_validated": True}]
+    assert controller.hasFailedResults is True
+    assert controller.queue_model.sources() == ["C:/tmp/ok.pdf", "C:/tmp/broken.pdf"]
+    assert starts == [{"sources": ["C:/tmp/broken.pdf"]}]
 
     controller.saveCombinedOutput(str(output_path))
 
@@ -3492,6 +3541,33 @@ def test_controller_shutdown_cleans_up_after_worker_stops(controller, monkeypatc
     assert controller._temp_asset_root is None
 
 
+def test_preview_reuses_only_unchanged_asset_free_html(controller, monkeypatch):
+    source = "report.md"
+    calls = []
+
+    def render(text, assets, label):
+        calls.append(text)
+        return text
+
+    monkeypatch.setattr("markitdowngui.ui_qml.controller.render_preview", render)
+    controller.setThemeMode("light")
+    controller.result_model.set_results({source: ConversionOutcome("# Original")})
+    controller.selectResult(0)
+    assert controller.selectedPreviewHtml == controller.selectedPreviewHtml
+    assert calls == ["# Original"]
+    controller.setThemeMode("dark")
+    assert "# Original" in controller.selectedPreviewHtml
+    assert controller.applyMarkdownEdit(source, "Edited")
+    assert "Edited" in controller.selectedPreviewHtml
+    assert calls == ["# Original", "# Original", "Edited"]
+    controller._clear_results()
+    assert controller._preview_cache is None
+    controller.result_model.set_results({source: ConversionOutcome("With image", assets=("image.png",))})
+    controller.selectResult(0)
+    assert controller.selectedPreviewHtml == controller.selectedPreviewHtml
+    assert calls[-2:] == ["With image", "With image"]
+
+
 def test_controller_theme_change_refreshes_selected_preview(controller):
     controller.result_model.set_results(
         {"C:/tmp/report.pdf": ConversionOutcome("# Title", backend="native")}
@@ -3564,3 +3640,511 @@ def test_controller_exposes_selected_failed_result(controller):
 
     controller.selectResult(1)
     assert controller.selectedResultFailed is True
+
+
+def test_streamed_results_do_not_repaint_or_overwrite_a_reviewed_result(controller, tmp_path):
+    sources = [f"source-{i}.txt" for i in range(100)]
+    controller.addFiles(sources)
+    changes = []
+    controller.selectedResultChanged.connect(lambda: changes.append(controller.selectedSource))
+    data = {source: ConversionOutcome(f"# {source}") for source in sources}
+
+    controller._handle_item_finished(sources[0], data[sources[0]], False)
+    assert controller.applyMarkdownEdit(sources[0], "Reviewed text")
+    controller.saveCombinedOutput(str(tmp_path / "reviewed.md"))
+    for source in sources[1:]:
+        controller._handle_item_finished(source, data[source], False)
+    _complete_results(controller, data)
+
+    assert changes == [sources[0], sources[0]]
+    assert controller.selectedMarkdown == "Reviewed text"
+    assert controller.originalMarkdown == "# source-0.txt"
+    assert controller.selectedEdited
+    assert controller.exportCount == 100
+    assert controller.result_model.unsaved_sources == set(sources[1:])
+    assert controller.pendingCount == 0
+    assert (tmp_path / "reviewed.md").read_text() == "Reviewed text"
+
+
+def test_search_filters_content_without_changing_the_export_until_requested(
+    controller, tmp_path, monkeypatch,
+):
+    sources = ["coast.pdf", "forest.xlsx", "海岸.txt", "broken.pdf"]
+    controller.addFiles(sources)
+    _complete_results(controller, {
+        sources[0]: ConversionOutcome("Eelgrass near the SHORE."),
+        sources[1]: ConversionOutcome("Forest plot"),
+        sources[2]: ConversionOutcome("At the shore"),
+        sources[3]: ConversionOutcome("Shore scan failed"),
+    }, {sources[3]})
+    copied = []
+    monkeypatch.setattr(
+        "markitdowngui.ui_qml.controller.QGuiApplication.clipboard",
+        lambda: SimpleNamespace(setText=copied.append),
+    )
+    controller.selectResult(1)
+    controller.setResultQuery("Shore")
+    assert controller.filteredResults.rowCount() == 3
+    assert controller.selectedResultIndex == 0
+    assert controller.exportCount == 3
+    assert controller.exportWordCount == 9
+    controller.selectVisibleResult(1)
+    assert controller.selectedSource == sources[2]
+    assert controller.visibleResultIndex == 1
+    assert controller.result_filter.excerpt(2) == "At the shore"
+    controller.includeOnlyMatches()
+    assert controller.exportCount == 2
+    assert controller.exportWordCount == 7
+    controller.setResultQuery("")
+    controller.setResultIncluded(3, True)
+    controller.copyIncludedMarkdown(True)
+    expected = "## coast.pdf\n\nEelgrass near the SHORE.\n\n## 海岸.txt\n\nAt the shore"
+    assert copied == [expected]
+    assert controller.hasUnsavedSuccessfulResults
+    controller.saveCombinedOutput(str(tmp_path / "selection.md"))
+    assert (tmp_path / "selection.md").read_text(encoding="utf-8") == expected
+    assert controller.result_model.unsaved_sources == {sources[1]}
+    controller.setFailedOnly(True)
+    assert controller.filteredResults.rowCount() == 1
+    assert controller.selectedResultFailed
+    assert not controller.applyMarkdownEdit(controller.selectedSource, "False success")
+    controller.setFailedOnly(False)
+    controller.setResultQuery("海岸")
+    assert controller.selectedSource == sources[2]
+    controller.setResultQuery("[a-z]*")
+    assert controller.filteredResults.rowCount() == 0
+    assert controller.selectedResultIndex == -1
+    assert controller.exportCount == 2
+    controller.setResultQuery("")
+    assert controller.selectedResultIndex == 0
+
+
+def test_edits_follow_the_source_and_recheck_membership_after_removal(controller, tmp_path):
+    first, second, third = ["a.txt", "b.txt", "c.txt"]
+    controller.addFiles([first, second, third])
+    _complete_results(controller, {
+        first: ConversionOutcome("First"), second: ConversionOutcome("Second"),
+        third: ConversionOutcome("Third"),
+    })
+    controller.saveAllResultsToFolder(str(tmp_path))
+    controller.selectResult(1)
+    assert not controller.applyMarkdownEdit(first, "Wrong target")
+    assert not controller.hasUnsavedSuccessfulResults
+    assert controller.applyMarkdownEdit(second, "My new draft")
+    assert controller.selectedEdited
+    assert controller.originalMarkdown == "Second"
+    assert controller.exportWordCount == 5
+    controller.setResultIncluded(0, False)
+    controller.removeQueued(0)
+    assert controller.selectedSource == second
+    assert controller.selectedMarkdown == "My new draft"
+    assert controller.exportCount == 2
+    assert controller.hasUnsavedSuccessfulResults
+    controller.setResultIncluded(1, False)
+    controller.saveSeparateOutputs(str(tmp_path / "subset"))
+    assert [p.name for p in (tmp_path / "subset").iterdir()] == ["b.md"]
+    assert (tmp_path / "subset/b.md").read_text() == "My new draft"
+    assert not controller.hasUnsavedSuccessfulResults
+    assert controller.applyMarkdownEdit(second, controller.originalMarkdown)
+    assert controller.selectedMarkdown == "Second"
+    assert not controller.selectedEdited
+    assert controller.hasUnsavedSuccessfulResults
+    controller.removeQueued(0)
+    assert controller.resultCount == 2
+    controller.discardPendingResults()
+    assert controller.resultCount == 1
+    assert controller.selectedSource == third
+    assert controller.exportCount == 0
+    assert not controller.hasUnsavedSuccessfulResults
+
+
+def test_empty_selection_writes_nothing_and_new_results_respect_curated_set(
+    controller, monkeypatch, tmp_path,
+):
+    controller.addFiles(["a.pdf", "b.txt"])
+    _complete_results(controller, {"a.pdf": ConversionOutcome("A")})
+    controller.includeAllResults(False)
+    controller.copyIncludedMarkdown(False)
+    controller.saveCombinedOutput(str(tmp_path / "skip.md"))
+    controller.saveAllResultsToFolder(str(tmp_path / "folder"))
+    assert not (tmp_path / "skip.md").exists()
+    assert not (tmp_path / "folder").exists()
+
+    controller._handle_item_finished("b.txt", ConversionOutcome("B"), False)
+    assert controller.exportCount == 0
+    assert controller.hasUnsavedSuccessfulResults
+    controller.includeAllResults(True)
+    assert controller.exportCount == 2
+    controller.saveAllResultsToFolder(str(tmp_path / "folder"))
+    assert {p.name for p in (tmp_path / "folder").iterdir()} == {"a.md", "b.md"}
+    assert not controller.hasUnsavedSuccessfulResults
+
+
+def test_combined_copy_handles_duplicate_names_images_and_failure_atomically(
+    controller, tmp_path, monkeypatch,
+):
+    files = [str(tmp_path / sub / "report.pdf") for sub in ("a", "b")]
+    controller.addFiles(files)
+    image = tmp_path / "figure.png"
+    asset = ConversionAsset("figure.png", str(image), "temp/figure.png", 1, "image")
+    _complete_results(controller, {
+        files[0]: ConversionOutcome("One"),
+        files[1]: ConversionOutcome("![Plot](temp/figure.png)", assets=[asset]),
+    })
+    copied = []
+    monkeypatch.setattr(
+        "markitdowngui.ui_qml.controller.QGuiApplication.clipboard",
+        lambda: SimpleNamespace(setText=copied.append),
+    )
+    assert controller.selectionHasImages()
+    controller.copyIncludedMarkdown(True)
+    assert not copied
+    controller.copyIncludedMarkdown(False)
+    assert copied == ["## report.pdf\n\nOne\n\n## report.pdf (2)\n\n[Image: Plot]"]
+    image.write_bytes(b"png")
+    controller.copyIncludedMarkdown(True)
+    assert "data:image/png;base64,cG5n" in copied[-1]
+    assert str(tmp_path) not in copied[-1]
+    controller.selectResult(1)
+    assert controller.applyMarkdownEdit(files[1], "No images")
+    assert not controller.selectionHasImages()
+    controller.saveCombinedOutput(str(tmp_path / "edited.md"))
+    assert not (tmp_path / "edited_assets").exists()
+    assert controller.applyMarkdownEdit(files[1], controller.originalMarkdown)
+    assert controller.selectionHasImages()
+    controller.saveCombinedOutput(str(tmp_path / "restored.md"))
+    assert (tmp_path / "restored_assets/002_report/figure.png").read_bytes() == b"png"
+
+
+def test_preview_only_loads_extracted_or_embedded_images(controller, tmp_path):
+    _ensure_gui_app()
+    image = tmp_path / "figure with space.png"
+    image.write_bytes(b"fixture")
+    asset = ConversionAsset("figure.png", str(image), "temp/figure.png", 1, "image")
+    markdown = (
+        "![](temp/figure.png)\n\n"
+        "![Picture](data:image/png;base64,AAAA)\n\n"
+        "![Chart][external]\n\n[external]: https://example.test/remote.png\n\n"
+        '<img src="file:///tmp/private.png" alt="Local" />\n\n'
+        '<table background="https://example.test/background.png">'
+        "<tr><td>Keep the table</td></tr></table>\n\n"
+        "`![](file:///tmp/example.png)`"
+    )
+    _complete_results(controller, {"doc.pdf": ConversionOutcome(markdown, assets=[asset])})
+
+    html = controller.selectedPreviewHtml
+    assert image.resolve().as_uri() in html
+    assert "data:image/png;base64,AAAA" in html
+    assert "example.test" not in html and "private.png" not in html
+    assert "Linked image" in html and "Chart" in html
+    assert "Keep the table" in html
+    assert "![](file:///tmp/example.png)" in html
+    assert "remote.png" not in controller.previewMarkdown("![Draft](https://example.test/remote.png)")
+    assert controller.selectedMarkdown == markdown
+
+
+def test_draft_preview_uses_its_own_images_and_rejects_stale_edits(controller, tmp_path):
+    path = tmp_path / "figure.png"
+    path.write_bytes(b"fixture")
+    asset = ConversionAsset("figure.png", str(path), "temp/figure.png", 1, "image")
+    _complete_results(controller, {
+        "one.pdf": ConversionOutcome("First", assets=[asset]),
+        "two.pdf": ConversionOutcome("Second"),
+    })
+    controller.selectResult(1)
+    draft = "![My draft](temp/figure.png)"
+    assert path.resolve().as_uri() in controller.previewMarkdown(draft, "one.pdf")
+    assert path.resolve().as_uri() not in controller.previewMarkdown(draft)
+    assert controller.applyMarkdownEdit("one.pdf", draft, "First")
+    assert not controller.applyMarkdownEdit("one.pdf", "Stale", "First")
+    assert not controller.applyMarkdownEdit("missing.pdf", "Stale", "First")
+    assert controller.selectedMarkdown == "Second"
+    controller.selectResult(0)
+    assert controller.selectedMarkdown == draft
+
+
+def test_saving_checked_results_never_replaces_any_input(controller, tmp_path):
+    source = tmp_path / "notes.md"
+    other = tmp_path / "other.md"
+    source.write_text("Original", encoding="utf-8")
+    other.write_text("Other original", encoding="utf-8")
+    controller.addFiles([str(source), str(other)])
+    _complete_results(controller, {str(source): ConversionOutcome("Notes")})
+    controller.applyMarkdownEdit(str(source), "Revised")
+    controller.setOutputFolder(str(tmp_path))
+    suggested = Path(QUrl(controller.suggestedCombinedOutputUrl).toLocalFile())
+    assert suggested == tmp_path / "notes_1.md"
+    messages = []
+    controller.toastRequested.connect(lambda kind, message: messages.append((kind, message)))
+
+    for path in (source, other):
+        controller.saveCombinedOutput(str(path))
+        assert messages[-1] == ("error", controller.translate("workspace_protect_input"))
+    assert source.read_text(encoding="utf-8") == "Original"
+    assert other.read_text(encoding="utf-8") == "Other original"
+    assert controller.unsavedCount == 1
+    controller.saveCombinedOutput(str(suggested))
+    assert suggested.read_text(encoding="utf-8") == "Revised"
+    assert not controller.hasUnsavedSuccessfulResults
+
+
+def test_export_reserves_missing_inputs_until_their_retry(controller, tmp_path):
+    source = str(tmp_path / "report.pdf")
+    missing = tmp_path / "report.md"
+    pending = tmp_path / "report_1.md"
+    controller.addFiles([source, str(missing), str(pending)])
+    _complete_results(controller, {
+        source: ConversionOutcome("Text from PDF"),
+        str(missing): ConversionOutcome("Missing input"),
+    }, {str(missing)})
+    controller.setOutputFolder(str(tmp_path))
+    expected = tmp_path / "report_2.md"
+    assert Path(QUrl(controller.suggestedCombinedOutputUrl).toLocalFile()) == expected
+
+    controller.saveCombinedOutput(str(missing))
+    assert not missing.exists()
+    assert controller.hasUnsavedSuccessfulResults
+    controller.saveAllResultsToFolder(str(tmp_path))
+    assert expected.read_text(encoding="utf-8") == "Text from PDF"
+    assert not missing.exists() and not pending.exists()
+    assert controller.failedResultCount == controller.pendingCount == 1
+
+
+@pytest.mark.parametrize("name, alternate", [("report", "Report"), ("café", "cafe\u0301")])
+def test_missing_input_reservation_obeys_destination_name_rules(controller, tmp_path, name, alternate):
+    source = tmp_path / f"{name}.pdf"
+    source.write_text("PDF", encoding="utf-8")
+    insensitive = (tmp_path / f"{alternate}.pdf").exists()
+    missing = tmp_path / f"{alternate}.md"
+    controller.addFiles([str(source), str(missing)])
+    _complete_results(controller, {str(source): ConversionOutcome("First")})
+    controller.setOutputFolder(str(tmp_path))
+
+    plain = tmp_path / f"{name}.md"
+    portable = tmp_path / f"{name}_1.md"
+    expected = portable if insensitive else plain
+    # The picker suggests a portable name without first writing to the folder.
+    assert Path(QUrl(controller.suggestedCombinedOutputUrl).toLocalFile()) == portable
+    controller.saveCombinedOutput(str(plain))
+    assert not missing.exists()
+    assert controller.hasUnsavedSuccessfulResults == insensitive
+    if not insensitive:
+        assert plain.read_text(encoding="utf-8") == "First"
+        plain.unlink()
+    controller.saveAllResultsToFolder(str(tmp_path))
+    assert expected.read_text(encoding="utf-8") == "First"
+    assert not missing.exists()
+
+
+@pytest.mark.parametrize("name, alternate", [("report", "Report"), ("café", "cafe\u0301")])
+def test_case_variant_save_tracks_the_actual_destination_volume(controller, tmp_path, name, alternate):
+    a, b = "one.txt", "two.txt"
+    controller.addFiles([a, b])
+    _complete_results(controller, {a: ConversionOutcome("First"), b: ConversionOutcome("Second")})
+    first = tmp_path / f"{name}.md"
+    other = tmp_path / f"{alternate}.md"
+    controller.setResultIncluded(1, False)
+    controller.saveCombinedOutput(str(first))
+    assert first.read_text(encoding="utf-8") == "First"
+    insensitive = other.exists()
+    controller.includeUnsaved()
+    controller.saveCombinedOutput(str(other))
+    assert other.read_text(encoding="utf-8") == "Second"
+    assert first.read_text(encoding="utf-8") == ("Second" if insensitive else "First")
+    assert controller.result_model.unsaved_sources == ({a} if insensitive else set())
+    assert not list(tmp_path.glob(".markitdown-case-*"))
+
+
+def test_replacing_combined_export_revives_only_results_without_another_copy(controller, tmp_path):
+    files = ["a.txt", "b.txt", "c.txt", "d.txt"]
+    controller.addFiles(files)
+    _complete_results(controller, {name: ConversionOutcome(name.upper()) for name in files})
+    controller.setOutputFolder(str(tmp_path))
+    output = tmp_path / "converted.md"
+    controller.result_model.include_sources({"a.txt"})
+    controller.saveAllResultsToFolder(str(tmp_path))
+    controller.setResultIncluded(1, True)
+    controller.saveCombinedOutput(str(output))
+    assert controller.result_model.unsaved_sources == {"c.txt", "d.txt"}
+
+    controller.includeUnsaved()
+    assert Path(QUrl(controller.suggestedCombinedOutputUrl).toLocalFile()) == tmp_path / "converted_1.md"
+    # Explicitly replace the first combined export. A also exists separately.
+    controller.saveCombinedOutput(str(output))
+    assert output.read_text(encoding="utf-8") == "## c.txt\n\nC.TXT\n\n## d.txt\n\nD.TXT"
+    assert controller.result_model.unsaved_sources == {"b.txt"}
+    assert controller.requestShutdown() is False
+    controller.cancelPendingResultDiscard()
+    controller.includeUnsaved()
+    assert controller.exportSources() == ["b.txt"]
+    controller.saveCombinedOutput(str(tmp_path / "b.md"))
+    assert not controller.hasUnsavedSuccessfulResults
+
+    # Saving another result cannot mark a newer edit as saved by an older export.
+    assert controller.applyMarkdownEdit("a.txt", "Revised")
+    controller.saveCombinedOutput(str(tmp_path / "copy-b.md"))
+    assert controller.result_model.unsaved_sources == {"a.txt"}
+    controller.saveCombinedOutput(str(tmp_path / "a.md"))
+    assert controller.result_model.unsaved_sources == {"a.txt"}
+    controller.setResultIncluded(0, True)
+    controller.saveCombinedOutput(str(tmp_path / "both.md"))
+    assert not controller.hasUnsavedSuccessfulResults
+
+
+def test_replacing_a_separate_output_clears_its_original_saved_state(controller, tmp_path):
+    controller.addFiles(["a.txt", "b.txt"])
+    _complete_results(controller, {
+        "a.txt": ConversionOutcome("First"), "b.txt": ConversionOutcome("Second"),
+    })
+    controller.setResultIncluded(1, False)
+    controller.saveSeparateOutputs(str(tmp_path))
+    controller.includeUnsaved()
+    output = tmp_path / "a.md"
+    controller.saveCombinedOutput(str(output))
+    assert output.read_text(encoding="utf-8") == "Second"
+    assert controller.result_model.unsaved_sources == {"a.txt"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows symlink creation may require privileges")
+def test_combined_output_cannot_follow_a_symlink_to_an_input(controller, tmp_path):
+    source = tmp_path / "notes.txt"
+    source.write_text("Original", encoding="utf-8")
+    alias = tmp_path / "notes.md"
+    alias.symlink_to(source)
+    controller.addFiles([str(source)])
+    _complete_results(controller, {str(source): ConversionOutcome("Changed")})
+    controller.saveCombinedOutput(str(alias))
+    assert source.read_text(encoding="utf-8") == "Original"
+    assert alias.is_symlink() and controller.hasUnsavedSuccessfulResults
+
+    hard_link = tmp_path / "alias.md"
+    hard_link.hardlink_to(source)
+    controller.saveCombinedOutput(str(hard_link))
+    assert source.samefile(hard_link) and controller.hasUnsavedSuccessfulResults
+
+
+def test_failed_folder_export_names_the_input_and_leaves_result_unsaved(controller, tmp_path):
+    source = "input.txt"
+    _complete_results(controller, {source: ConversionOutcome("Output")})
+    blocked = tmp_path / "blocked"
+    blocked.write_text("Original", encoding="utf-8")
+    messages = []
+    controller.toastRequested.connect(lambda kind, message: messages.append((kind, message)))
+    controller.setLanguage("zh_TW")
+    controller.saveAllResultsToFolder(str(blocked))
+    assert controller.hasUnsavedSuccessfulResults
+    assert blocked.read_text(encoding="utf-8") == "Original"
+    assert messages[-1][0] == "error"
+    assert "無法儲存 input.txt" in messages[-1][1]
+    assert "blocked" in messages[-1][1]
+
+
+def test_partial_batch_save_can_select_unsaved_and_retry(controller, tmp_path, monkeypatch):
+    first, second = "a.txt", "b.txt"
+    controller.addFiles([first, second])
+    _complete_results(controller, {
+        first: ConversionOutcome("First"), second: ConversionOutcome("Second"),
+    })
+    invalid = tmp_path / "not-a-folder"
+    invalid.write_text("Do not touch", encoding="utf-8")
+    monkeypatch.setattr(
+        controller, "_separate_output_dir",
+        lambda folder, source: folder if source == first else str(invalid),
+    )
+    messages = []
+    controller.toastRequested.connect(lambda kind, message: messages.append((kind, message)))
+    controller.saveSeparateOutputs(str(tmp_path))
+    assert (tmp_path / "a.md").read_text(encoding="utf-8") == "First"
+    assert invalid.read_text(encoding="utf-8") == "Do not touch"
+    kind, message = messages[-1]
+    assert kind == "error"
+    assert message.startswith("Saved 1 of 2 files.\nCould not save b.txt.")
+    assert "not-a-folder" in message
+    assert controller.unsavedCount == 1
+    results = controller.result_model
+    assert results.index(0, 0).data(results.SavedRole)
+    assert not results.index(1, 0).data(results.SavedRole)
+    controller.includeUnsaved()
+    assert [item.source for item in results.included_items()] == [second]
+    controller.saveAllResultsToFolder(str(tmp_path))
+    assert (tmp_path / "b.md").read_text(encoding="utf-8") == "Second"
+    assert not (tmp_path / "a_1.md").exists()
+    assert not controller.hasUnsavedSuccessfulResults
+
+
+def test_search_updates_edited_snippets_and_preserves_selection_for_errors(controller):
+    _complete_results(controller, {
+        "a.txt": ConversionOutcome("First plot"),
+        "b.pdf": ConversionOutcome("File unreadable"),
+    }, {"b.pdf"})
+    model = controller.filteredResults
+    controller.setResultQuery("plot")
+    assert model.index(0, 0).data(model.ExcerptRole) == "First plot"
+    assert controller.applyMarkdownEdit("a.txt", "Second plot")
+    assert model.index(0, 0).data(model.ExcerptRole) == "Second plot"
+    assert controller.applyMarkdownEdit("a.txt", "Third plot")
+    assert model.index(0, 0).data(model.ExcerptRole) == "Third plot"
+    controller.setResultQuery("unreadable")
+    assert controller.selectedResultFailed and not controller.hasSuccessfulMatches
+    controller.includeOnlyMatches()
+    assert controller.exportCount == 1
+
+
+def test_quick_path_keeps_url_folder_batch_and_cloud_in_queue(controller, tmp_path, monkeypatch):
+    file = tmp_path / "hello.txt"
+    file.write_text("test")
+    started = []
+    monkeypatch.setattr(controller, "_start_conversion", lambda **kw: started.append(kw["sources"]))
+    assert controller.openInputs([str(tmp_path)])
+    controller.clearQueue()
+    assert controller.openInputs(["https://example.com/"])
+    controller.clearQueue()
+    assert controller.openInputs([str(file), str(tmp_path / "second.txt")])
+    controller.clearQueue()
+    controller.setOcrEnabled(True)
+    controller.setOcrProvider("http")
+    controller.setHttpOcrEndpoint("https://example.com/")
+    assert controller.openInputs([str(file)])
+    controller.clearQueue()
+    assert not started
+    controller.setOcrEnabled(False)
+    assert controller.openInputs([str(file)])
+    assert started == [[str(file)]]
+
+
+def test_pasted_image_is_private_and_never_used_as_output_folder(controller, monkeypatch):
+    screenshot = QImage(20, 30, QImage.Format.Format_RGB32)
+    screenshot.fill(0xFFFFFF)
+    monkeypatch.setattr(QGuiApplication, "clipboard", lambda: SimpleNamespace(image=lambda: screenshot))
+    controller.setInstant(False)
+    controller.setSaveToSourceFolder(True)
+    assert controller.pasteImage()
+    source = controller.queue_model.sources()[0]
+    assert Path(source).is_file()
+    assert controller._separate_output_dir("picked", source) == "picked"
+    controller.clearQueue()
+    assert not Path(source).exists()
+
+
+def test_pdf_image_preservation_does_not_disable_screenshot_vision(controller, tmp_path, monkeypatch):
+    monkeypatch.setattr(conversion_module.readers, "setup_error", lambda _: "")
+    controller.setOcrEnabled(False)
+    controller.setQuickVision(True)
+    controller.setPreservePdfImages(True)
+    started = []
+    monkeypatch.setattr(conversion_module.ConversionWorker, "start", lambda self: started.append(self.options))
+    source = tmp_path / "image.png"
+    source.touch()
+    assert controller.openInputs([str(source)])
+    assert started[0].ocr_provider == "vision" and started[0].scans_only
+
+
+def test_app_language_data_is_opt_in_and_restores_system_selection(controller):
+    controller.setOcrLanguages("eng+fra")
+    assert not controller._build_ocr_validation_options().use_app_tessdata
+    controller.setUseAppTessdata(True)
+    for opts in (controller._build_ocr_validation_options(), controller._build_conversion_options()):
+        assert opts.use_app_tessdata and opts.ocr_languages == "eng+deu"
+    controller.setUseAppTessdata(False)
+    assert controller.ocrLanguages == "eng+fra"
+    assert not controller._build_conversion_options().use_app_tessdata

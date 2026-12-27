@@ -20,8 +20,10 @@ beautifulsoup4==4.13.4
     # via
     #   markdownify
     #   markitdown
-certifi==2025.6.15
-    # via requests
+certifi==2026.11.20
+    # via
+    #   markitdown
+    #   requests
 cffi==2.0.0 ; platform_python_implementation != 'PyPy'
     # via cryptography
 charset-normalizer==3.4.2
@@ -59,7 +61,7 @@ docling-parse==5.6.2
     # via markitdown-pdf-images
 et-xmlfile==2.0.0
     # via openpyxl
-firecrawl-anydoc==0.2.4
+firecrawl-anydoc==0.2.5
     # via markitdowngui
 flatbuffers==25.2.10
     # via onnxruntime
@@ -85,13 +87,13 @@ lxml==6.1.0
     #   python-pptx
 magika==0.6.2
     # via markitdown
-mammoth==1.11.0
+mammoth==1.13.1
     # via markitdown
 markdown-it-py==4.0.0
     # via rich
 markdownify==1.1.0
     # via markitdown
-markitdown==0.1.8
+markitdown==0.1.10
     # via
     #   markitdown-pdf-images
     #   markitdowngui
@@ -131,7 +133,7 @@ pandas==2.3.0
     # via
     #   docling-core
     #   markitdown
-pdf-inspector==1.25.2
+pdf-inspector==1.27.2
     # via markitdowngui
 pdfminer-six==20251230
     # via
@@ -170,14 +172,14 @@ pyjwt==2.15.1
     # via msal
 pymupdf==1.28.2
     # via glmocr
-pypdfium2==5.14.0
+pypdfium2==5.16.0
     # via
     #   markitdown-pdf-images
     #   markitdowngui
     #   pdfplumber
 pyreadline3==3.5.4 ; sys_platform == 'win32'
     # via humanfriendly
-pyside6-essentials==6.12.0
+pyside6-essentials==6.12.1
     # via markitdowngui
 pytesseract==0.3.13
     # via
@@ -220,7 +222,7 @@ rpds-py==0.30.0
     #   referencing
 shellingham==1.5.4
     # via typer
-shiboken6==6.12.0
+shiboken6==6.12.1
     # via pyside6-essentials
 six==1.17.0
     # via

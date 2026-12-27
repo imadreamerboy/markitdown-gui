@@ -52,6 +52,7 @@ OPTIONAL_HIDDENIMPORTS = (
 )
 BASE_DATAS = (
     ("markitdowngui/qml", "markitdowngui/qml"),
+    ("markitdowngui/resources/readers", "markitdowngui/resources/readers"),
     ("markitdowngui/resources/icons", "markitdowngui/resources/icons"),
     ("markitdowngui/resources/markitdown-gui.ico", "markitdowngui/resources"),
     ("markitdowngui/resources/markitdown-gui.png", "markitdowngui/resources"),
@@ -112,6 +113,26 @@ def build_hiddenimports(
     hiddenimports.extend(OPTIONAL_HIDDENIMPORTS)
 
     return _dedupe(hiddenimports)
+
+
+# We select Basic in ui_qml.app. macOS controls also link to Fusion, so both
+# are required even when the system appearance changes.
+_UNUSED_MAC_STYLES = ("FluentWinUI3", "iOS", "Imagine", "Material", "Universal")
+_UNUSED_MAC_MODULES = tuple(
+    "QtQuickControls2" + ("IOS" if style == "iOS" else style) for style in _UNUSED_MAC_STYLES
+)
+_UNUSED_MAC_QML = tuple(f"qml/QtQuick/Controls/{style}/" for style in _UNUSED_MAC_STYLES)
+
+
+def keep_macos_arm64_file(destination: str) -> bool:
+    """Filter PyInstaller destinations, including top-level framework symlinks."""
+    # The pinned arm64 wheel links the engine into onnxruntime_pybind11_state.so.
+    # Retain new library versions until their linkage has been checked.
+    if destination == "onnxruntime/capi/libonnxruntime.1.22.0.dylib":
+        return False
+    path = destination.removeprefix("PySide6/Qt/")
+    return not (path.startswith(_UNUSED_MAC_QML) or
+                path.removeprefix("lib/").startswith(_UNUSED_MAC_MODULES))
 
 
 def build_excludes() -> list[str]:

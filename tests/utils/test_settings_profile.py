@@ -52,6 +52,31 @@ def test_settings_profile_exports_portable_settings_without_recent_paths(tmp_pat
     assert "private-exports" not in text
 
 
+def test_profile_preserves_automatic_reader_and_language_sources(tmp_path):
+    settings = _settings(tmp_path)
+    restored = _settings(tmp_path, "destination.ini")
+    default = settings_profile.build_settings_profile(settings)
+    assert "batchSize" not in default["settings"]["conversion"]
+    settings_profile.apply_settings_profile(restored, default)
+    assert restored.get_quick_vision() and restored.get_instant()
+    settings.set_quick_vision(False)
+    settings.set_instant(False)
+    settings.set_ocr_provider("tesseract")
+    settings.set_ocr_languages("eng+fra")
+    settings.set_use_app_tessdata(True)
+    settings_profile.apply_settings_profile(restored, settings_profile.build_settings_profile(settings))
+    assert not restored.get_quick_vision() and not restored.get_instant()
+    assert restored.get_ocr_provider() == "tesseract"
+    assert restored.get_use_app_tessdata() and restored.get_ocr_languages() == "eng+fra"
+
+
+def test_legacy_profile_with_ocr_off_respects_opt_out(tmp_path):
+    settings = _settings(tmp_path)
+    settings.set_quick_vision(True)
+    settings_profile.apply_settings_profile(settings, {"schema": 1, "settings": {"ocr": {"enabled": False}}})
+    assert not settings.get_ocr_enabled() and not settings.get_quick_vision()
+
+
 def test_settings_profile_import_applies_safe_settings(tmp_path):
     settings = _settings(tmp_path)
     profile = {

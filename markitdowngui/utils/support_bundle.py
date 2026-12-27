@@ -85,13 +85,16 @@ def build_sanitized_settings_snapshot(settings: SettingsManager) -> dict[str, An
             "recentOutputsCount": len(settings.get_recent_outputs()),
         },
         "conversion": {
-            "batchSize": settings.get_batch_size(),
+            "instant": settings.get_instant(),
+            "anydoc": settings.get_anydoc_enabled(),
             "fastPdfConversion": settings.get_fast_pdf_conversion(),
             "preservePdfImages": settings.get_preserve_pdf_images(),
             "preserveDocxImages": settings.get_preserve_docx_images(),
         },
         "ocr": {
             "enabled": settings.get_ocr_enabled(),
+            "quickVision": settings.get_quick_vision(),
+            "useAppTessdata": settings.get_use_app_tessdata(),
             "provider": settings.get_ocr_provider(),
             "fallbackProvider": settings.get_ocr_fallback_provider(),
             "glmocrMode": settings.get_glmocr_mode(),

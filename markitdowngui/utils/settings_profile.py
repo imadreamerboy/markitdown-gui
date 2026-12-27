@@ -37,7 +37,7 @@ def build_settings_profile(
                 "combinedSaveMode": settings.get_save_mode(),
             },
             "conversion": {
-                "batchSize": settings.get_batch_size(),
+                "instant": settings.get_instant(),
                 "fastPdfConversion": settings.get_fast_pdf_conversion(),
                 "anydocEnabled": settings.get_anydoc_enabled(),
                 "preservePdfImages": settings.get_preserve_pdf_images(),
@@ -45,6 +45,8 @@ def build_settings_profile(
             },
             "ocr": {
                 "enabled": settings.get_ocr_enabled(),
+                "quickVision": settings.get_quick_vision(),
+                "useAppTessdata": settings.get_use_app_tessdata(),
                 "provider": settings.get_ocr_provider(),
                 "fallbackProvider": settings.get_ocr_fallback_provider(),
                 "glmocrMode": settings.get_glmocr_mode(),
@@ -116,7 +118,9 @@ def apply_settings_profile(settings: SettingsManager, payload: dict[str, Any]) -
     if "combinedSaveMode" in output:
         settings.set_save_mode(_bool_value(output["combinedSaveMode"]))
 
-    if "batchSize" in conversion:
+    if "instant" in conversion:
+        settings.set_instant(_bool_value(conversion["instant"]))
+    if "batchSize" in conversion:  # Older profiles, before serial scheduling.
         settings.set_batch_size(_int_value(conversion["batchSize"]))
     if "fastPdfConversion" in conversion:
         settings.set_fast_pdf_conversion(_bool_value(conversion["fastPdfConversion"]))
@@ -129,6 +133,13 @@ def apply_settings_profile(settings: SettingsManager, payload: dict[str, Any]) -
 
     if "enabled" in ocr:
         settings.set_ocr_enabled(_bool_value(ocr["enabled"]))
+        # A legacy profile with OCR turned off must not inherit automatic OCR.
+        if "quickVision" not in ocr:
+            settings.set_quick_vision(False)
+    if "quickVision" in ocr:
+        settings.set_quick_vision(_bool_value(ocr["quickVision"]))
+    if "useAppTessdata" in ocr:
+        settings.set_use_app_tessdata(_bool_value(ocr["useAppTessdata"]))
     if "provider" in ocr:
         settings.set_ocr_provider(str(ocr["provider"]))
     if "fallbackProvider" in ocr:

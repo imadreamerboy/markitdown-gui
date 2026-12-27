@@ -16,7 +16,7 @@ TextField {
     rightPadding: 12
     color: textColor
     placeholderTextColor: placeholderColor
-    selectedTextColor: "#FFFFFF"
+    selectedTextColor: palette.highlightedText
     selectionColor: accentColor
     font.pixelSize: 13
 

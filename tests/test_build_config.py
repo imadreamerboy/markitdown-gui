@@ -96,6 +96,21 @@ def test_build_excludes_contains_default_and_optional_ml_packages():
     assert "glmocr.pipeline" in excludes
 
 
+def test_mac_bundle_retains_native_dialog_dependencies_and_python_inference():
+    keep = build_config.keep_macos_arm64_file
+    assert keep("PySide6/Qt/lib/QtQuickControls2Macos.framework/Versions/A/QtQuickControls2Macos")
+    assert keep("PySide6/Qt/lib/QtQuickControls2Fusion.framework/Versions/A/QtQuickControls2Fusion")
+    assert keep("QtQuickControls2Fusion")
+    assert keep("PySide6/Qt/qml/QtQuick/Controls/Basic/qmldir")
+    assert keep("PySide6/Qt/qml/QtQuick/Dialogs/qmldir")
+    assert keep("onnxruntime/capi/onnxruntime_pybind11_state.so")
+    assert keep("onnxruntime/capi/libonnxruntime.1.23.0.dylib")
+    assert not keep("onnxruntime/capi/libonnxruntime.1.22.0.dylib")
+    assert not keep("PySide6/Qt/qml/QtQuick/Controls/iOS/qmldir")
+    assert not keep("PySide6/Qt/lib/QtQuickControls2IOS.framework/Versions/A/QtQuickControls2IOS")
+    assert not keep("QtQuickControls2FluentWinUI3StyleImpl")
+
+
 def test_spec_defines_macos_app_bundle():
     spec = Path("MarkItDown.spec").read_text(encoding="utf-8")
 
