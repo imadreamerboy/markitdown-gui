@@ -29,6 +29,8 @@ def test_real_native_package_checks_write_receipt_and_clean_fixture(tmp_path, mo
     assert report["checks"]["markitdown"]["version"] == version("markitdown")
     assert report["checks"]["markitdown"]["sentinel_extracted"] is True
     assert report["checks"]["pdf_inspector"]["page_count"] == 1
+    assert report["checks"]["pdf_images"]["pillow"] == version("pillow")
+    assert report["checks"]["pdf_images"]["text_and_image_verified"] is True
     assert report["checks"]["glmocr"]["pdf_payload_verified"] is True
     assert report["checks"]["glmocr"]["localhost_requests"] == 1
     assert list(tmp_path.iterdir()) == [report_path]

@@ -18,7 +18,7 @@ from markitdowngui import __version__
 
 
 SENTINEL = "MARKITDOWNPACKAGESENTINEL"
-BACKENDS = ("markitdown", "anydoc", "pdf_inspector", "pdfium", "glmocr")
+BACKENDS = ("markitdown", "anydoc", "pdf_inspector", "pdfium", "pdf_images", "glmocr")
 
 
 def _require(condition: bool, message: str) -> None:
@@ -120,6 +120,45 @@ def _check_pdfium(path: Path) -> dict:
         finally:
             page.close()
     return {"native_library": str(bindings._libs["pdfium"]._name), "bitmap_size": size}
+
+
+def _check_pdf_images(path: Path) -> dict:
+    """Run the PDF image plugin with the bundled Docling parser and Pillow."""
+    import pymupdf
+    from PIL import Image, __version__ as pillow_version
+    from markitdowngui.core.conversion import (
+        BACKEND_PDF_IMAGES, ConversionOptions, convert_file_with_details,
+    )
+
+    with tempfile.TemporaryDirectory(prefix="markitdown-images-") as temp:
+        source = Path(temp) / "survey.pdf"
+        assets = Path(temp) / "images"
+        picture = Image.new("RGB", (200, 140), (20, 105, 117))
+        picture.paste((90, 20, 225), (80, 30, 150, 90))
+        with pymupdf.open(path) as document, BytesIO() as data:
+            picture.save(data, format="PNG")
+            document[0].insert_image((72, 400, 272, 540), stream=data.getvalue())
+            document.save(source)
+
+        result = convert_file_with_details(
+            str(source),
+            ConversionOptions(preserve_pdf_images=True, pdf_artifacts_dir=str(assets)),
+        )
+        _require(
+            result.backend == BACKEND_PDF_IMAGES and SENTINEL in result.markdown,
+            "PDF image conversion did not preserve the page text.",
+        )
+        _require(len(result.assets) == 1, "Expected exactly one embedded PDF image.")
+        image = result.assets[0]
+        if not image.source_path or image.filename not in result.markdown or image.page_number != 1:
+            raise RuntimeError("The extracted image is missing its page or Markdown reference.")
+        with Image.open(image.source_path) as extracted:
+            _require(
+                extracted.size == picture.size
+                and extracted.convert("RGB").getpixel((90, 60)) == picture.getpixel((90, 60)),
+                "Unexpected image dimensions or colour in the extracted PDF image.",
+            )
+    return {"pillow": pillow_version, "text_and_image_verified": True}
 
 
 def _check_glmocr(path: Path) -> dict:
@@ -224,8 +263,9 @@ def run_package_checks(report_path: Path) -> int:
             _create_pdf(source)
             report["fixture_seconds"] = round(perf_counter() - started, 3)
             for current, check in zip(BACKENDS, (
-                _check_markitdown, _check_anydoc, _check_pdf_inspector, _check_pdfium, _check_glmocr,
-            )):
+                _check_markitdown, _check_anydoc, _check_pdf_inspector, _check_pdfium,
+                _check_pdf_images, _check_glmocr,
+            ), strict=True):
                 report["phase"] = current
                 write_report()
                 check_started = perf_counter()

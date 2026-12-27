@@ -14,7 +14,7 @@ spec.loader.exec_module(smoke)
 
 
 def receipt():
-    backends = ("markitdown", "anydoc", "pdf_inspector", "pdfium", "glmocr")
+    backends = ("markitdown", "anydoc", "pdf_inspector", "pdfium", "pdf_images", "glmocr")
     return {"schema_version": 1, "status": "passed", "frozen": True,
             "checks": {name: {"status": "passed"} for name in backends}}
 
