@@ -1261,9 +1261,12 @@ def test_convert_review_edit_and_export_subset_then_append(monkeypatch, tmp_path
             QTest.keyClick(root, key)
         assert _wait_for_gui(lambda: controller.filteredResults.rowCount() == 2)
         assert controller.exportCount == 3
+        # A click gives buttons focus on Windows and Linux, but not on macOS.
+        root.findChild(QQuickItem, "onlyMatches").forceActiveFocus()
         _click_control(root, "onlyMatches")
         assert controller.exportCount == 2
-        QTest.keyClick(root, Qt.Key_Down)
+        assert root.findChild(QQuickItem, "reviewList").hasActiveFocus()
+        assert controller.selectedName == "work/a.txt"
         QTest.keyClick(root, Qt.Key_Down)
         assert controller.selectedName == "work/c.txt"
         QTest.keyClick(root, Qt.Key_Space)
@@ -1722,7 +1725,12 @@ def test_page_review_keeps_drafts_separate_and_undo_restores_export(monkeypatch,
         _click_control(root, "showChangedValue")
         assert root.findChild(QQuickItem, "reviewPreviewText").property("selectedText") == "+1.8"
         assert controller.selectedMarkdown == original
+        edit = root.findChild(QQuickItem, "editPage")
+        # Wait for the warning and the two panes to settle at the minimum window width.
+        assert _wait_for_gui(lambda: 0 < edit.width() and
+                             edit.mapToScene(QPointF(edit.width(), 0)).x() <= root.width() - 16)
         _click_control(root, "editPage")
+        assert draft.hasActiveFocus()
         draft.setProperty("text", "## Corrected")
         assert not number.isEnabled()
         assert not root.findChild(QQuickItem, "previousPage").isEnabled()

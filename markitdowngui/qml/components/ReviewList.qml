@@ -158,6 +158,7 @@ ColumnLayout {
             onClicked: {
                 sidebar.searchNow()
                 app.includeOnlyMatches()
+                results.forceActiveFocus()
             }
         }
         AppButton {

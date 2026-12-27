@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, Property, QProcess, QThread, QUrl, Signal, Slot
+from PySide6.QtCore import QDir, QObject, Property, QProcess, QThread, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPalette
 
 from markitdowngui.core import readers
@@ -1926,7 +1926,7 @@ class AppController(QObject):
 
     @Slot(str)
     def setTesseractPath(self, value: str) -> None:
-        self.settings.set_tesseract_path(self._path_from_url(value))
+        self.settings.set_tesseract_path(QDir.toNativeSeparators(self._path_from_url(value)))
         self.settingsChanged.emit()
         self.diagnosticsChanged.emit()
 

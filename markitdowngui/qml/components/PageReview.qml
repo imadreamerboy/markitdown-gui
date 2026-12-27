@@ -266,14 +266,19 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: 0
+                // The warning text and preview must not widen the toolbar.
+                Layout.preferredWidth: 0
                 spacing: 0
                 RowLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.minimumHeight: 50
                     Layout.leftMargin: 16
                     Layout.rightMargin: 12
                     Caption {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
+                        Layout.preferredWidth: 0
                         text: panel.label(panel.provider)
                         font.weight: Font.DemiBold
                         color: colors.text
