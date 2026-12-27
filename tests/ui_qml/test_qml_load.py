@@ -1721,9 +1721,9 @@ def test_page_review_keeps_drafts_separate_and_undo_restores_export(monkeypatch,
         draft = root.findChild(QQuickItem, "pageDraft")
         assert _wait_for_gui(lambda: not review.busy and draft.property("text") == "## Beach-17 +1.8")
         assert "−1.8 → +1.8" in review.message and not review.failed
-        # Visibility changes before Qt lays out the new warning. Both actions must
-        # fit inside the dialog at minimum window width, including on Windows.
-        for action in ("showChangedValue", "editPage"):
+        # Visibility changes before Qt lays out the new warning. The right edge
+        # of every action row must fit even with wide Windows font metrics.
+        for action in ("read_docling", "showChangedValue", "editPage", "applyPage"):
             button = root.findChild(QQuickItem, action)
             assert _wait_for_gui(lambda: (
                 button.isVisible() and button.width() > 0

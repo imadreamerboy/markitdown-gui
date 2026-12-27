@@ -208,6 +208,7 @@ Dialog {
             Layout.minimumHeight: 0
             spacing: 0
             ColumnLayout {
+                Layout.fillWidth: true
                 Layout.preferredWidth: panel.width * 0.44
                 Layout.maximumWidth: panel.width * 0.44
                 Layout.fillHeight: true
@@ -218,6 +219,7 @@ Dialog {
                     Layout.rightMargin: 12
                     Caption {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: root.tr("reader_original")
                         font.weight: Font.DemiBold
                         color: colors.text
@@ -265,8 +267,8 @@ Dialog {
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumWidth: 0
-                // The warning text and preview must not widen the toolbar.
+                // Reserve the reader buttons' natural width before sizing the scan.
+                Layout.minimumWidth: readerTools.implicitWidth + readerTools.Layout.leftMargin + readerTools.Layout.rightMargin
                 Layout.preferredWidth: 0
                 spacing: 0
                 RowLayout {
@@ -298,6 +300,7 @@ Dialog {
                 }
                 Line {}
                 RowLayout {
+                    id: readerTools
                     Layout.leftMargin: 12
                     Layout.rightMargin: 10
                     Layout.minimumHeight: 53
