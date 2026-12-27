@@ -77,7 +77,7 @@ The Settings view can export or import a portable JSON profile for OCR, update, 
 
 ### Prerequisites
 
-- Python `3.10`–`3.14`
+- Python `3.11.5`–`3.14` for source installs. Packaged apps include Python. If your checkout uses Python 3.10, close the app, pull the release and run `uv sync --locked --python 3.12` in the project folder before launching it again.
 - macOS 14 or newer (required by Qt 6.12); older macOS releases need an older app release.
 - For source installs on Linux, the Qt wheels require glibc 2.34 or newer on x86_64, or glibc 2.39 or newer on aarch64.
 - `uv` (recommended)

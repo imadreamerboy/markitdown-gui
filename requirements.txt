@@ -53,11 +53,13 @@ defusedxml==0.7.1
     # via
     #   docling-core
     #   markitdown
-docling-core==2.74.1
+doclang==0.11.0
+    # via docling-core
+docling-core==2.110.0
     # via
     #   docling-parse
     #   markitdown-pdf-images
-docling-parse==5.6.2
+docling-parse==7.29.1
     # via markitdown-pdf-images
 et-xmlfile==2.0.0
     # via openpyxl
@@ -83,6 +85,7 @@ latex2mathml==3.79.0
     # via docling-core
 lxml==6.1.0
     # via
+    #   doclang
     #   markitdown
     #   python-pptx
 magika==0.6.2
@@ -109,13 +112,7 @@ msal==1.37.0
     #   msal-extensions
 msal-extensions==1.3.1
     # via azure-identity
-numpy==2.2.6 ; python_full_version < '3.11'
-    # via
-    #   glmocr
-    #   magika
-    #   onnxruntime
-    #   pandas
-numpy==2.3.1 ; python_full_version >= '3.11'
+numpy==2.3.1
     # via
     #   glmocr
     #   magika
@@ -141,12 +138,13 @@ pdfminer-six==20251230
     #   pdfplumber
 pdfplumber==0.11.9
     # via markitdown
-pillow==12.3.0
+pillow==13.0.0
     # via
     #   docling-core
     #   docling-parse
     #   glmocr
     #   markitdown-pdf-images
+    #   markitdowngui
     #   pdfplumber
     #   pytesseract
     #   python-pptx
@@ -208,9 +206,10 @@ referencing==0.37.0
     # via
     #   jsonschema
     #   jsonschema-specifications
-requests==2.33.0
+requests==2.34.2
     # via
     #   azure-core
+    #   docling-core
     #   glmocr
     #   markitdown
     #   msal
@@ -228,29 +227,27 @@ six==1.17.0
     # via
     #   markdownify
     #   python-dateutil
-soupsieve==2.9
+soupsieve==4.1.6
     # via beautifulsoup4
 sympy==1.14.0
     # via onnxruntime
 tabulate==0.10.0
-    # via
-    #   docling-core
-    #   docling-parse
+    # via docling-core
 tqdm==4.70.1
     # via glmocr
 typer==0.24.1
-    # via docling-core
+    # via
+    #   doclang
+    #   docling-core
 typing-extensions==4.15.0
     # via
     #   azure-ai-documentintelligence
     #   azure-core
     #   azure-identity
     #   beautifulsoup4
-    #   cryptography
     #   docling-core
     #   pydantic
     #   pydantic-core
-    #   pyjwt
     #   python-pptx
     #   referencing
     #   typing-inspection

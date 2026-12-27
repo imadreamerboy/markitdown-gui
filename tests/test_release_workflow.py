@@ -26,7 +26,8 @@ def test_validation_builds_keep_release_permissions_behind_tag_push_guard(workfl
         "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
     )
     assert workflow["permissions"] == {"contents": "read"}
-    assert workflow["env"]["UV_PYTHON"] == "3.10"
+    assert workflow["env"]["UV_PYTHON"] == Path(".python-version").read_text().strip() == "3.12"
+    assert step(workflow, "Set up Python")["with"]["python-version"] == "${{ env.UV_PYTHON }}"
     assert workflow["jobs"]["build"]["strategy"]["matrix"]["os"] == [
         "ubuntu-latest", "macos-latest", "windows-latest",
     ]

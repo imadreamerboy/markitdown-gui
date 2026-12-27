@@ -9,7 +9,7 @@ on:
       - 'v*'  # Runs when a tag like v1.0.0 is pushed
 
 env:
-  UV_PYTHON: '3.10'
+  UV_PYTHON: '3.12'
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'  # Match your Python version
+          python-version: '${{ env.UV_PYTHON }}'
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.3.0

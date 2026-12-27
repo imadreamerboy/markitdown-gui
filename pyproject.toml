@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=83.0"]
+requires = ["setuptools>=84.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,12 +10,13 @@ authors = [{name = "imadreamerboy", email = "jonas@imadreamerboy.com"}]
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 readme = "README.md"
-requires-python = ">=3.10,<3.15"
+requires-python = ">=3.11.5,<3.15"
 dependencies = [
     "firecrawl-anydoc==0.2.5",
     "markitdown[az-doc-intel,docx,pdf,pptx,xls,xlsx]==0.1.10",
     "pypdfium2>=5.16.0",
     "pdf-inspector==1.27.2",
+    "pillow>=13.0.0",
     "pytesseract",
     "pyside6-essentials>=6.12.1",
     "glmocr==0.1.5",

@@ -61,7 +61,7 @@ python -m markitdowngui.utils.source_updater
 
 ### 前置要求
 
-- Python `3.10`–`3.14`
+- 源码安装需要 Python `3.11.5`–`3.14`。打包版已包含 Python。如果之前使用 Python 3.10，请先关闭应用，拉取新版本的源码，再在项目目录运行 `uv sync --locked --python 3.12`，然后重新启动。
 - macOS 需要 14 或更新版本（Qt 6.12 的要求）；更早的 macOS 需使用旧版应用。
 - Linux 源码安装的 Qt wheel 要求：x86_64 需要 glibc 2.34 或更新版本，aarch64 需要 glibc 2.39 或更新版本。
 - 推荐使用 `uv`
