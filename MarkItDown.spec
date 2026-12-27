@@ -84,6 +84,6 @@ if sys.platform == "darwin":
             "CFBundleShortVersionString": __version__,
             "CFBundleVersion": __version__,
             "NSHighResolutionCapable": True,
-            "LSMinimumSystemVersion": "14.0",
+            "LSMinimumSystemVersion": "14.4",
         },
     )

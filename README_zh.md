@@ -32,7 +32,7 @@
 
 - Windows：普通用户使用 `MarkItDown-Windows-Setup-<version>.exe` 安装器；需要便携版时使用 `MarkItDown-Windows-<version>.zip`。
 - Linux：普通用户使用 `MarkItDown-Linux-<version>.AppImage` 单文件应用；需要便携目录时使用 `MarkItDown-Linux-<version>.zip`。
-- macOS 14 或更新版本：使用 `MarkItDown-macOS-<version>.dmg`，并把应用拖入 Applications。
+- 在运行 macOS 14.4 或更新版本的 Apple 芯片 Mac 上，打开 `MarkItDown-macOS-<version>.dmg`，并把应用拖入 Applications。
 
 ### 更新
 
@@ -62,7 +62,7 @@ python -m markitdowngui.utils.source_updater
 ### 前置要求
 
 - 源码安装需要 Python `3.11.5`–`3.14`。打包版已包含 Python。如果之前使用 Python 3.10，请先关闭应用，拉取新版本的源码，再在项目目录运行 `uv sync --locked --python 3.12`，然后重新启动。
-- macOS 需要 14 或更新版本（Qt 6.12 的要求）；更早的 macOS 需使用旧版应用。
+- macOS 需要 14.4 或更新版本（Qt 6.12 的要求）。
 - Linux 源码安装的 Qt wheel 要求：x86_64 需要 glibc 2.34 或更新版本，aarch64 需要 glibc 2.39 或更新版本。
 - 推荐使用 `uv`
 
