@@ -6,12 +6,12 @@ Button {
 
     property bool primary: false
     property bool subtle: false
-    property color accentColor: "#88C0D0"
-    property color surfaceColor: "#FFFFFF"
-    property color borderColor: "#D8E1E8"
+    property color accentColor: palette.highlight
+    property color surfaceColor: palette.base
+    property color borderColor: palette.mid
     property color focusColor: primary ? textColor : accentColor
-    property color textColor: "#18212B"
-    property color primaryTextColor: "#FFFFFF"
+    property color textColor: palette.buttonText
+    property color primaryTextColor: palette.highlightedText
     property color disabledTextColor: "#8A96A3"
     property color disabledPrimaryColor: Qt.rgba(accentColor.r, accentColor.g, accentColor.b, 0.16)
     property string iconName: ""
@@ -38,8 +38,8 @@ Button {
     }
 
     implicitHeight: 36
-    leftPadding: 14
-    rightPadding: 14
+    leftPadding: text.length ? 13 : 9
+    rightPadding: leftPadding
     topPadding: 8
     bottomPadding: 8
 
@@ -50,7 +50,7 @@ Button {
         Row {
             id: contentRow
             anchors.centerIn: parent
-            spacing: control.iconName.length > 0 ? control.iconSpacing : 0
+            spacing: control.iconName.length && control.text.length ? control.iconSpacing : 0
 
             Icon {
                 visible: control.iconName.length > 0
@@ -64,6 +64,7 @@ Button {
 
             Text {
                 text: control.text
+                textFormat: Text.PlainText
                 color: control.enabled
                     ? (control.primary ? control.primaryTextColor : control.textColor)
                     : control.disabledTextColor

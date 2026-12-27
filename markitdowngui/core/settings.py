@@ -1,45 +1,22 @@
 from PySide6.QtCore import QSettings
 from typing import cast, List
 
-
-OCR_PROVIDER_AZURE_TESSERACT = "azure_tesseract"
-OCR_PROVIDER_GLMOCR = "glmocr"
-OCR_PROVIDER_HTTP = "http"
-OCR_PROVIDER_LEGACY = "legacy"
-OCR_PROVIDER_NONE = "none"
-OCR_PROVIDER_ALIASES = {
-    "azure": OCR_PROVIDER_AZURE_TESSERACT,
-    "azure_tesseract": OCR_PROVIDER_AZURE_TESSERACT,
-    "custom_http": OCR_PROVIDER_HTTP,
-    "legacy": OCR_PROVIDER_AZURE_TESSERACT,
-    "local": OCR_PROVIDER_AZURE_TESSERACT,
-    "tesseract": OCR_PROVIDER_AZURE_TESSERACT,
-    "glmocr": OCR_PROVIDER_GLMOCR,
-    "http": OCR_PROVIDER_HTTP,
-    "http_ocr": OCR_PROVIDER_HTTP,
-}
-OCR_PROVIDERS = {OCR_PROVIDER_AZURE_TESSERACT, OCR_PROVIDER_GLMOCR, OCR_PROVIDER_HTTP}
-OCR_FALLBACK_PROVIDERS = {
-    OCR_PROVIDER_NONE,
+from markitdowngui.core.ocr_providers import (
+    DEFAULT_GLMOCR_OLLAMA_HOST,
+    DEFAULT_GLMOCR_OLLAMA_MODEL,
+    DEFAULT_GLMOCR_OLLAMA_PORT,
+    DEFAULT_GLMOCR_SDK_SERVER_URL,
+    DEFAULT_HTTP_OCR_API_KEY_ENV,
+    DEFAULT_HTTP_OCR_TIMEOUT_SECONDS,
+    GLMOCR_MODE_MAAS,
+    GLMOCR_MODE_OLLAMA,
+    GLMOCR_MODE_SDK_SERVER,
+    GLMOCR_MODE_SERVER,
+    OCR_FALLBACK_PROVIDERS,
     OCR_PROVIDER_AZURE_TESSERACT,
-    OCR_PROVIDER_HTTP,
-}
-GLMOCR_MODE_MAAS = "maas"
-GLMOCR_MODE_OLLAMA = "ollama"
-GLMOCR_MODE_SDK_SERVER = "sdk_server"
-GLMOCR_MODE_SERVER = "server"
-DEFAULT_GLMOCR_SDK_SERVER_URL = "http://127.0.0.1:5002/glmocr/parse"
-DEFAULT_GLMOCR_OLLAMA_HOST = "127.0.0.1"
-DEFAULT_GLMOCR_OLLAMA_PORT = 11434
-DEFAULT_GLMOCR_OLLAMA_MODEL = "glm-ocr:latest"
-DEFAULT_HTTP_OCR_API_KEY_ENV = "OCR_HTTP_API_KEY"
-DEFAULT_HTTP_OCR_TIMEOUT_SECONDS = 300
-
-
-def normalize_ocr_provider(value: str, default: str = OCR_PROVIDER_AZURE_TESSERACT) -> str:
-    """Normalise saved and legacy OCR provider identifiers."""
-    normalized = (value or '').strip().lower()
-    return OCR_PROVIDER_ALIASES.get(normalized, default)
+    OCR_PROVIDER_NONE,
+    normalize_ocr_provider,
+)
 
 
 class SettingsManager:
@@ -161,6 +138,26 @@ class SettingsManager:
         size = max(1, min(10, int(batch_size)))
         self.settings.setValue('batchSize', size)
 
+    def get_instant(self) -> bool:
+        return bool(self.settings.value("instant", True, type=bool))
+
+    def set_instant(self, enabled: bool) -> None:
+        self.settings.setValue("instant", enabled)
+
+    def get_quick_vision(self) -> bool:
+        # A saved OCR off preference takes priority over the first-run default.
+        default = not self.settings.contains("ocrEnabled")
+        return bool(self.settings.value("quickVision", default, type=bool))
+
+    def set_quick_vision(self, enabled: bool) -> None:
+        self.settings.setValue("quickVision", enabled)
+
+    def get_use_app_tessdata(self) -> bool:
+        return bool(self.settings.value("useAppTessdata", False, type=bool))
+
+    def set_use_app_tessdata(self, enabled: bool) -> None:
+        self.settings.setValue("useAppTessdata", enabled)
+
     def get_ocr_enabled(self) -> bool:
         """Get whether OCR is enabled."""
         return bool(self.settings.value('ocrEnabled', False, type=bool))
@@ -220,7 +217,7 @@ class SettingsManager:
         if normalized in OCR_FALLBACK_PROVIDERS:
             return normalized
 
-        if bool(self.settings.value('ocrFallbackEnabled', True, type=bool)):
+        if bool(self.settings.value('ocrFallbackEnabled', False, type=bool)):
             return OCR_PROVIDER_AZURE_TESSERACT
         return OCR_PROVIDER_NONE
 

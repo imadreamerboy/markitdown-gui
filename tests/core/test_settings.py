@@ -141,6 +141,9 @@ def test_ocr_settings(settings_manager):
     settings_manager.settings.setValue("ocrProvider", "legacy")
     assert settings_manager.get_ocr_provider() == "azure_tesseract"
 
+    assert settings_manager.get_ocr_fallback_provider() == "none"
+    # Honour an explicitly enabled legacy profile.
+    settings_manager.settings.setValue("ocrFallbackEnabled", True)
     assert settings_manager.get_ocr_fallback_enabled()
     assert settings_manager.get_ocr_fallback_provider() == "azure_tesseract"
     settings_manager.set_ocr_fallback_provider("none")

@@ -2,29 +2,24 @@
 
 # MarkItDown GUI 封装
 
-这是一个基于 `PySide6` 和官方 Qt Quick Controls/QML 的 `MarkItDown` 桌面 GUI。
-它面向快速、多文件转换到 Markdown，并提供接近原生桌面的界面体验。
+将文件夹拖入 MarkItDown GUI，搜索转换后的 Markdown，只复制需要的文档。你还可以在应用中修正表格、查看渲染效果并保存所选结果。
 
-![当前界面截图](image.png)
+本应用使用 [MarkItDown](https://github.com/microsoft/markitdown)、PySide6 和 Qt Quick Controls 构建。
 
-更多截图：
+![勾选四份文档，并预览调查报告](image.png)
 
-| 设置 | 帮助与更新 |
-|------|------------|
-| ![设置截图](docs/screenshots/settings.png) | ![帮助与更新截图](docs/screenshots/help.png) |
+| 添加输入 | 编辑 Markdown | 设置 | 帮助与更新 |
+| --- | --- | --- | --- |
+| ![拖入文件或添加网址](docs/screenshots/start.png) | ![Markdown 草稿与实时预览](docs/screenshots/editor.png) | ![输出与外观设置](docs/screenshots/settings.png) | ![帮助和快捷键](docs/screenshots/help.png) |
 
 ## 功能
 
-- 基于队列的文件流程，支持拖放。
-- 添加整个文件夹：选择文件夹后会像 `folder/*` 一样加入其中所有受支持的文档，包括子文件夹。隐藏条目以及 `.git`、`node_modules` 等项目目录会被跳过。
-- 粘贴网站 URL，并通过托管的 Defuddle API 转换文章内容。
-- 批量转换，支持开始、暂停/恢复、取消和进度反馈。
-- 结果页支持按文件选择和 Markdown 预览。
-- 预览模式支持渲染 Markdown 和原始 Markdown。
-- 保存模式支持合并为一个文件或分别保存。
-- **Save all to folder**：将每个转换结果写入同一个文件夹，并以各自的输入文件名命名；重名会依次解决（`report.md`、`report_1.md`…）。
-- 常用操作：复制 Markdown、保存输出、重试失败转换、返回队列、重新开始。
-- 可选 OCR，支持扫描版 PDF 和图片文件，可选择 `Azure + Tesseract`、`GLM-OCR` 和通用 `HTTP OCR` 提供方。
+- 拖入文件或整个文件夹，包括子文件夹。之后可以继续添加文件，只转换新增的内容。
+- 粘贴一个或多个网页网址。开始转换时，应用会将网址发送至托管的 Defuddle API。
+- 暂停、继续或在当前文件处理完毕后停止。重试失败项时保留已成功转换的结果和编辑内容。
+- 搜索文件名和 Markdown 正文，切换渲染视图与原始 Markdown，编辑时实时预览。
+- 合并复制或保存勾选的文档，也可以为每个输入单独保存一个文件。
+- 支持 Apple Vision、Granite Docling、Tesseract、Azure、GLM-OCR 和 HTTP OCR。
 - 可选的快速本地转换，适用于清晰的数字 PDF；扫描、混合、置信度不足或存在编码问题的 PDF 会继续使用现有转换和 OCR 流程。
 - 设置项包括输出目录、保存模式、保存到源文件夹、批处理大小、OCR、更新、语言和主题模式（浅色/深色/跟随系统）。
 - 帮助页包含项目链接、OCR 参考、转换参考、诊断信息和键盘快捷键。
@@ -37,7 +32,7 @@
 
 - Windows：普通用户使用 `MarkItDown-Windows-Setup-<version>.exe` 安装器；需要便携版时使用 `MarkItDown-Windows-<version>.zip`。
 - Linux：普通用户使用 `MarkItDown-Linux-<version>.AppImage` 单文件应用；需要便携目录时使用 `MarkItDown-Linux-<version>.zip`。
-- macOS 14 或更新版本：使用 `MarkItDown-macOS-<version>.dmg`，并把应用拖入 Applications。
+- 在运行 macOS 14.4 或更新版本的 Apple 芯片 Mac 上，打开 `MarkItDown-macOS-<version>.dmg`，并把应用拖入 Applications。
 
 ### 更新
 
@@ -66,8 +61,8 @@ python -m markitdowngui.utils.source_updater
 
 ### 前置要求
 
-- Python `3.10`–`3.14`
-- macOS 需要 14 或更新版本（Qt 6.12 的要求）；更早的 macOS 需使用旧版应用。
+- 源码安装需要 Python `3.11.5`–`3.14`。打包版已包含 Python。如果之前使用 Python 3.10，请先关闭应用，拉取新版本的源码，再在项目目录运行 `uv sync --locked --python 3.12`，然后重新启动。
+- macOS 需要 14.4 或更新版本（Qt 6.12 的要求）。
 - Linux 源码安装的 Qt wheel 要求：x86_64 需要 glibc 2.34 或更新版本，aarch64 需要 glibc 2.39 或更新版本。
 - 推荐使用 `uv`
 
@@ -85,21 +80,30 @@ pip install -e .[dev]
 
 ### OCR 说明
 
-- OCR 是可选功能，默认关闭。
-- **快速 PDF 转换** 可选且默认关闭。需要速度时，可在转换控件中为基于文本的 PDF 启用；保留 PDF 图片时不会使用，扫描、混合、置信度不足或存在编码问题的 PDF 会回退到现有 PDF 流程。
+- 将本地文件拖入空白工作区，或按 ⌘V / Ctrl+V 粘贴截图。选择“转换前确认”可以先查看队列。文件夹、批量任务、链接和服务器识别需要手动启动。
+- 单个文件、批量任务、文件夹和重试都使用同一个识别选项。新设置在 macOS 26 及以上版本默认使用 **Apple Vision**，保留数字 PDF 的文字，只识别扫描页和图片。可在设置中选择识别每一页，或选择“仅提取原文”关闭识别。
+- **Granite Docling V2 500M** 适合表格和分栏，会识别每一页。需搭载 Apple 芯片及 macOS 15 或更高版本。请先安装 [uv](https://docs.astral.sh/uv/)，选择“安装 Docling”，并预留 3 GB 空间。首次安装会下载并验证模型，之后可离线识别。
+- **Tesseract** 在本地识别扫描页和图片。请[安装 Tesseract](https://github.com/tesseract-ocr/tesseract)，在设置中指定可执行文件和语言，也可以选择安装并启用英语和德语数据。三种本地识别方式都不会自动切换到其他服务。
+- 选择“核对页面”对照原稿。用方向键翻页，或按 ⌘G / Ctrl+G 输入页码并按 Enter。可以重读、编辑、应用和撤销单页更改。再次识别时会提示部分正负号差异。选择“查看数值”可跳到唯一匹配的数值。请自行核对数字、单位和顺序，并在编辑整篇文档前完成核对。
+- 如果某页未识别出文字，结果列表会提示页码。点击“核对页面”可直接跳转到该页。如果整份扫描件都未识别出文字，转换会标为失败，该文件不会导出。
+- 如果 Vision 识别的表格中多行出现空单元格，请对照原稿检查。部分单元格可能本来就是空的。
+- 如果 Vision 识别到左右分栏的正文并交错排列了段落，可选“预览分栏顺序”，先读完左栏。确认应用后才会更改原文。
+- 在设置的 OCR 区域展开“服务器选项”可以使用 Azure、GLM-OCR 或 HTTP。Finder 用户可以将应用移入“应用程序”后，在设置中添加 Finder 操作来复制 Markdown。
+- **快速 PDF 转换** 默认关闭。它会逐页提取数字 PDF。扫描页仍使用所选识别方式。保留 PDF 图片时会优先保留图片，使用整页识别或 Tesseract 前请先关闭此选项。
+- Excel 中的单位、百分比和前导零可能只体现在显示格式中。选择“转换前确认”，添加工作簿并启用“在此次转换中使用 anydoc”，然后对照原文件检查舍入结果和工作表名。队列仅显示适用于已添加文件的选项。
+- MarkItDown 原生提取支持最大 256 MiB 的本地 PDF。请先拆分更大的文件。原生提取达到资源限制时，应用会停止处理该文件，不再尝试 OCR。
 - `Azure + Tesseract` 在配置后优先使用 Azure Document Intelligence，然后使用 Tesseract 作为本地回退。
 - `GLM-OCR` 是独立 OCR 提供方，适用于 PDF 和图片。可在设置中选择另一个已配置提供方作为回退。
-- `HTTP OCR` 是给本地或自托管 OCR 服务使用的通用接入点。应用会发送带 `file` part 的 multipart `POST`，可附带 `model` 字段，并可从配置的环境变量读取 Bearer token。JSON 响应可使用 `markdown`、`text`、`result`、`content` 或 `output`；纯文本响应会直接使用。
-- 保留 PDF 图片时会继续使用现有图片保留管线。`Azure + Tesseract` 会在该 helper 内运行 OCR；`GLM-OCR` 或 `HTTP OCR` 会先保留图片，再追加所选提供方的 OCR 文本。
-- 设置页提供常见本地方案的一键 OCR 预设，以及打开文档或复制安全设置片段的提供方操作。**Validate OCR** 会在批处理开始前检查必填字段，**Test connection** 会在不上传用户文档的情况下检查提供方连通性。
+- `HTTP OCR` 使用 multipart `POST` 发送 `file`、可选的 `model` 字段，以及从指定环境变量读取的可选 Bearer 令牌。服务器可返回纯文本、Markdown 或含 `markdown`、`text`、`result`、`content`、`output` 字段或有序 `pages` 数组的 JSON。应用会拒绝登录页等 HTML 响应。
+- 保留 PDF 图片时会继续使用现有图片保留管线。使用系统语言包时，`Azure + Tesseract` 在该组件内运行 OCR。应用内语言包、`GLM-OCR` 或 `HTTP OCR` 会先保留图片，再追加所选提供方的 OCR 文本。
+- **验证 OCR** 检查主要和备用提供方的设置。旁边的按钮检查主要提供方，无需上传文档。Azure 检查 API 密钥能否访问服务，Ollama 检查已安装的模型，GLM-OCR 官方 API 模式仅检查本机是否已设置密钥。HTTP OCR 和 SDK 服务端会收到不含所配置 Bearer 令牌的 `OPTIONS` 请求。能连接到服务不代表可以上传文档。
 - GLM-OCR 在设置页中提供三种模式：
   - `Official API`：最省事的零配置方式，从环境变量读取 `ZHIPU_API_KEY` 或 `GLMOCR_API_KEY`。
   - `Ollama`：最简单的本地路径。GUI 直接调用 Ollama 原生 `/api/generate` 端点，默认 `127.0.0.1:11434` 和 `glm-ocr:latest`。
   - `SDK Server (vLLM / SGLang)`：更强的自托管路径。把应用指向现有 `/glmocr/parse` 端点即可。默认值为 `http://127.0.0.1:5002/glmocr/parse`。
 - 打包版桌面应用不会内置 GLM-OCR 自托管运行时栈；`torch`、`transformers`、`vLLM`、`SGLang` 和相关 server/runtime 组件仍然在应用外部部署。
-- 项目依赖 `glmocr==0.1.4`，用于客户端侧 Official API 和 SDK Server 连接。Ollama 通过 HTTP 直接调用。
-- 本地 OCR 需要系统安装 `tesseract`。可从 [Tesseract 官方项目](https://github.com/tesseract-ocr/tesseract) 安装。如果它不在 `PATH` 中，可以在设置页指定可执行文件路径。
-- Azure OCR 需要在设置页填写 Azure Document Intelligence endpoint。
+- 项目依赖 `glmocr==0.1.5`，用于客户端侧 Official API 和 SDK Server 连接。Ollama 通过 HTTP 直接调用。
+- 请在设置中填写 Azure Document Intelligence 终结点。处理 PDF 和图片时，Azure OCR 会继续请求公式提取、高分辨率 OCR 和字体样式提取。[Azure 可能会为这些功能额外收费](https://learn.microsoft.com/en-us/azure/ai-services/document-intelligence/concept/add-on-capabilities?view=doc-intel-4.0.0)。
 - Azure Document Intelligence 价格页面在本文写作时包含 [每月 500 页免费额度](https://azure.microsoft.com/en-us/products/ai-foundry/tools/document-intelligence#Pricing)。
 - API key 认证请设置 `AZURE_OCR_API_KEY`。
 - 如果未设置 `AZURE_OCR_API_KEY`，Azure OCR 会回退到 `DefaultAzureCredential` 支持的 Azure 身份凭据。
@@ -188,9 +192,23 @@ uv run python -m markitdowngui.main
 
 MarkItDown 原生转换器支持 `.docx`、`.pptx`、`.xlsx`、`.xls`、`.pdf`、`.epub`、`.html`、`.csv`、`.json`、`.xml`、`.txt`、`.md`、`.ipynb`、`.png`、`.jpg`、`.jpeg` 和 `.zip`。除此之外的图片（`bmp`、`gif`、`tiff`、`tif`、`webp`）走 OCR 流程。其余文字处理、演示文稿、电子表格和 OpenDocument 格式由内置的 `anydoc` 引擎处理，请保持开启 **Use anydoc for this conversion**（或在设置中开启 **Use anydoc by default**）。以上引擎都不支持的文件会返回明确的转换错误，而不是被静默跳过。
 
+## 检查和保存结果
+
+1. **查找文档。** 搜索会匹配文件名和 Markdown 正文，不区分大小写。搜索只会筛选列表，已成功转换的结果默认全部勾选。点击**仅选中匹配项**，即可只导出当前匹配的结果。
+2. **检查文本。** 打开结果，点击**编辑**。**应用更改**只会更新本次会话中的结果。**恢复原文**会将最初的转换结果放回编辑器。请保存到磁盘以保留更改，源文件不会被修改。
+3. **复制或保存。** **复制**针对当前打开的文档。**复制所选**和保存按钮针对所有勾选的文档，包括搜索时隐藏的文档。保存部分结果后，点击**选择未保存项**可勾选其余结果。
+
+只导出一份文档时会保留原始格式，不额外添加标题。合并多份文档时会以文件名作为分节标题。**将所选结果保存到文件夹**会在指定文件夹中为每份勾选的文档保存一个文件。全选时，按钮显示为**全部保存到文件夹**。同名文件会自动添加后缀，例如 `report_1.md`。主保存按钮遵循设置中的保存模式。
+
+转换过程中也能保存已完成的结果。应用会按照打开保存对话框时勾选的内容导出。在同一次会话中覆盖导出文件后，失去唯一保存副本的文档会重新标记为未保存。
+
+对于提取的图片，**复制并包含图片**会嵌入图片数据，供兼容的编辑器使用。**复制聊天文本**会保留图片占位符，方便你单独附上图片。预览会显示提取的图片和支持的内嵌图片，不会加载其他位置的图片链接。
+
+在**输入**中可继续添加文件。**重置结果**会保留输入以便重新转换，**重新开始**会同时清空输入和结果。丢弃未保存的结果前，应用会请你确认。
+
 ## 文件夹输入
 
-使用 **Add Folder**（`Ctrl+Shift+O`）可以加入整个目录，行为类似于 `folder/*`：
+使用**添加文件夹**（`Ctrl+Shift+O`）可以加入整个目录，行为类似于 `folder/*`：
 
 - 所选文件夹下的所有受支持文档都会被加入队列，包括子文件夹。
 - 隐藏条目以及 `.git`、`.svn`、`node_modules`、`__pycache__` 等项目目录会被跳过。
@@ -200,16 +218,22 @@ MarkItDown 原生转换器支持 `.docx`、`.pptx`、`.xlsx`、`.xls`、`.pdf`�
 
 ## 键盘快捷键
 
-- `Ctrl+O`: 打开文件
-- `Ctrl+Shift+O`: 打开文件夹
-- `Ctrl+S`: 保存输出
-- `Ctrl+C`: 复制输出
-- `Ctrl+R`: 重试失败转换
-- `Ctrl+P`: 暂停/恢复
-- `Ctrl+B`: 开始转换
-- `Ctrl+L`: 清空队列
-- `Ctrl+K`: 显示快捷键
-- `Esc`: 取消转换
+在 macOS 上，请用 `⌘` 代替 `Ctrl`。
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 添加文件或文件夹 | `Ctrl+O` 或 `Ctrl+Shift+O` |
+| 转换待处理的输入 | `Ctrl+B` |
+| 暂停或继续 | `Ctrl+P` |
+| 当前文件处理完毕后停止 | `Esc` |
+| 重试失败项 | `Ctrl+R` |
+| 搜索结果，然后进入列表 | `Ctrl+F`，然后按 `Enter` |
+| 在列表中移动或切换勾选状态 | `↑` / `↓` 或 `Space` |
+| 打开编辑器或应用更改 | `Ctrl+E` 或 `Ctrl+Enter` |
+| 复制当前文档或所有勾选的文档 | `Ctrl+C` 或 `Ctrl+Shift+C` |
+| 保存勾选的结果 | `Ctrl+S` |
+| 清空队列 | `Ctrl+L` |
+| 打开帮助 | `Ctrl+K` |
 
 ## 构建独立可执行文件
 

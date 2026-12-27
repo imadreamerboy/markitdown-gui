@@ -1,5 +1,4 @@
 import base64
-import importlib
 import io
 import logging
 from pathlib import Path
@@ -187,37 +186,14 @@ def pdf_factory(tmp_path):
     return build
 
 
-class _FakeSignal:
-    def __init__(self, *_args, **_kwargs):
-        self._callbacks = []
-
-    def connect(self, callback):
-        self._callbacks.append(callback)
-
-    def emit(self, *args, **kwargs):
-        for callback in self._callbacks:
-            callback(*args, **kwargs)
-
-
-class _FakeQThread:
-    def __init__(self, *_args, **_kwargs):
-        pass
-
-    def msleep(self, _milliseconds):
-        pass
-
-
 @pytest.fixture
 def conversion(monkeypatch):
-    qtcore = types.ModuleType("PySide6.QtCore")
-    qtcore.QThread = _FakeQThread
-    qtcore.Signal = _FakeSignal
+    # Reloading the module with a fake PySide left the GUI with a fake worker
+    # after this fixture ended. Only the lazy PDF backend needs resetting.
+    from markitdowngui.core import conversion
 
-    monkeypatch.setitem(sys.modules, "PySide6", types.ModuleType("PySide6"))
-    monkeypatch.setitem(sys.modules, "PySide6.QtCore", qtcore)
-
-    module = importlib.import_module("markitdowngui.core.conversion")
-    return importlib.reload(module)
+    monkeypatch.setattr(conversion, "process_pdf", None)
+    return conversion
 
 
 def _install_fake_glmocr(monkeypatch, glmocr_cls):
@@ -264,6 +240,31 @@ def test_convert_file_uses_markitdown_when_ocr_disabled(monkeypatch, conversion)
 
     assert result == "native text"
     assert calls == [("scan.png", False)]
+
+
+def test_native_pdf_has_a_finite_local_budget_and_never_uploads_on_limit(
+    conversion, monkeypatch, pdf_factory,
+):
+    from markitdown import MarkItDown, PdfLimits, ResourceLimitExceeded
+
+    source = pdf_factory("report.pdf", [{"text": "Test heading"}])
+    attempts = []
+
+    def check_budget(self, path, **kwargs):
+        attempts.append(path)
+        assert kwargs["pdf_limits"] == PdfLimits(max_input_bytes=256 * 1024 * 1024)
+        raise ResourceLimitExceeded("PDF total character limit exceeded")
+
+    monkeypatch.setattr(MarkItDown, "convert", check_budget)
+    monkeypatch.setattr(conversion, "_count_pdf_ocr_candidates", lambda _: pytest.fail("Started OCR"))
+    monkeypatch.setattr(conversion, "_convert_pdf_with_http_ocr", lambda *_: pytest.fail("Uploaded PDF"))
+    options = conversion.ConversionOptions(
+        ocr_enabled=True, docintel_endpoint="https://example.invalid/",
+        ocr_fallback_enabled=True, ocr_fallback_provider="http",
+    )
+    with pytest.raises(ResourceLimitExceeded, match="character limit"):
+        conversion.convert_file_with_details(str(source), options)
+    assert attempts == [str(source)]
 
 
 def test_convert_pdf_without_preserve_images_keeps_native_path(monkeypatch, conversion):
@@ -1847,6 +1848,16 @@ def test_convert_with_glmocr_ollama_calls_native_api_without_glmocr(
     assert captured["payload"]["options"]["num_predict"] == 16384
 
 
+@pytest.mark.parametrize("completion", [{"done": False}, {"done": True, "done_reason": "length"}])
+def test_ollama_refuses_truncated_ocr(monkeypatch, conversion, completion):
+    from PIL import Image
+
+    reply = types.SimpleNamespace(ok=True, json=lambda: {**completion, "response": "Partial"})
+    monkeypatch.setattr(conversion.requests, "post", lambda *args, **kwargs: reply)
+    with Image.new("RGB", (4, 4)) as image, pytest.raises(RuntimeError, match="incomplete"):
+        conversion._call_glmocr_ollama(image, conversion.ConversionOptions())
+
+
 def test_convert_with_glmocr_ollama_joins_page_results(monkeypatch, conversion):
     from PIL import Image
 
@@ -2049,6 +2060,56 @@ def test_http_ocr_extracts_nested_list_response_text(conversion):
     )
 
 
+def test_http_ocr_reads_ordered_pages_and_prefers_aggregate_markdown(conversion):
+    data = {"pages": [{"markdown": "# Page one"}, {"text": " "}, {"text": "Page three"}]}
+    reply = types.SimpleNamespace(
+        headers={"content-type": "application/json"}, json=lambda: data,
+    )
+    assert conversion._extract_http_ocr_response_text(reply) == "# Page one\n\nPage three"
+    data["markdown"] = "# Full document"
+    assert conversion._extract_http_ocr_response_text(reply) == "# Full document"
+
+
+@pytest.mark.parametrize("response", ["pages", "aggregate", "nested"])
+def test_http_ocr_never_accepts_document_with_page_error(conversion, response):
+    data = {"pages": [{"text": "Page one"}, {"error": "Internal service error"}]}
+    if response == "nested":
+        data = {"result": data}
+    if response != "pages":
+        data["text"] = "Partial document"
+    reply = types.SimpleNamespace(
+        headers={"content-type": "application/json"}, json=lambda: data,
+    )
+    with pytest.raises(RuntimeError, match="error on page 2"):
+        conversion._extract_http_ocr_response_text(reply)
+
+
+@pytest.mark.parametrize("field", ["markdown", "output"])
+def test_http_ocr_accepts_document_text_with_nested_page_metadata(conversion, field):
+    reply = types.SimpleNamespace(
+        headers={"content-type": "application/json"},
+        json=lambda: {field: "Full document", "result": {"pages": [{"index": 1}]}},
+    )
+    assert conversion._extract_http_ocr_response_text(reply) == "Full document"
+
+
+@pytest.mark.parametrize("pages", ["1-3", [{"text": "Page one"}, {"index": 1}]])
+def test_http_ocr_rejects_page_metadata_as_text(conversion, pages):
+    reply = types.SimpleNamespace(
+        headers={"content-type": "application/json"}, json=lambda: {"pages": pages},
+    )
+    with pytest.raises(RuntimeError, match="HTTP OCR"):
+        conversion._extract_http_ocr_response_text(reply)
+
+
+def test_http_ocr_rejects_login_page_as_recognised_text(conversion):
+    reply = types.SimpleNamespace(
+        headers={"content-type": "text/html; charset=utf-8"}, text="<html>Sign in</html>",
+    )
+    with pytest.raises(RuntimeError, match="HTML"):
+        conversion._extract_http_ocr_response_text(reply)
+
+
 def test_convert_pdf_falls_back_from_http_to_azure_tesseract(
     monkeypatch,
     conversion,
@@ -2123,99 +2184,71 @@ def test_convert_pdf_surfaces_azure_failure_when_local_ocr_is_unavailable(
     assert str(exc_info.value.__cause__) == "azure auth failed"
 
 
-def test_convert_with_markitdown_passes_docintel_api_key(monkeypatch, conversion):
+@pytest.mark.parametrize("with_key", [True, False])
+def test_markitdown_azure_conversion_uses_configured_auth(monkeypatch, conversion, pdf_factory, with_key):
+    from azure.core.credentials import AzureKeyCredential
+    from azure.ai.documentintelligence import DocumentIntelligenceClient
+    from azure.identity import DefaultAzureCredential
+
+    source = pdf_factory("scan.pdf", [{"image": True}])
+    endpoint = "https://example.cognitiveservices.azure.com/"
     captured = {}
 
-    class FakeResult:
-        markdown = "azure text"
+    def init(self, *, endpoint, credential, **kwargs):
+        captured.update(endpoint=endpoint, credential=credential)
 
-    class FakeMarkItDown:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
+    def analyze(self, *, body, features, **kwargs):
+        captured["document"] = body.bytes_source
+        captured["features"] = features
+        return types.SimpleNamespace(result=lambda: types.SimpleNamespace(content="azure text"))
 
-        def convert(self, _file_path):
-            return FakeResult()
-
-    azure_module = types.ModuleType("azure")
-    azure_core_module = types.ModuleType("azure.core")
-    azure_credentials_module = types.ModuleType("azure.core.credentials")
-
-    class FakeAzureKeyCredential:
-        def __init__(self, key):
-            self.key = key
-
-    azure_credentials_module.AzureKeyCredential = FakeAzureKeyCredential
-
-    monkeypatch.setitem(
-        sys.modules,
-        "markitdown",
-        types.SimpleNamespace(MarkItDown=FakeMarkItDown),
-    )
-    monkeypatch.setitem(sys.modules, "azure", azure_module)
-    monkeypatch.setitem(sys.modules, "azure.core", azure_core_module)
-    monkeypatch.setitem(sys.modules, "azure.core.credentials", azure_credentials_module)
-    monkeypatch.setenv("AZURE_OCR_API_KEY", " secret-key ")
-
-    result = conversion._convert_with_markitdown(
-        "scan.png",
-        conversion.ConversionOptions(
-            ocr_enabled=True,
-            docintel_endpoint="https://example.cognitiveservices.azure.com/",
-        ),
-        use_docintel=True,
-    )
-
-    assert result == "azure text"
-    assert captured["docintel_endpoint"] == "https://example.cognitiveservices.azure.com/"
-    assert isinstance(captured["docintel_credential"], FakeAzureKeyCredential)
-    assert captured["docintel_credential"].key == "secret-key"
-
-
-def test_convert_with_markitdown_uses_default_azure_credential_without_api_key(
-    monkeypatch,
-    conversion,
-):
-    captured = {}
-
-    class FakeResult:
-        markdown = "azure text"
-
-    class FakeMarkItDown:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-
-        def convert(self, _file_path):
-            return FakeResult()
-
-    azure_module = types.ModuleType("azure")
-    azure_identity_module = types.ModuleType("azure.identity")
-
-    class FakeDefaultAzureCredential:
-        pass
-
-    monkeypatch.setitem(
-        sys.modules,
-        "markitdown",
-        types.SimpleNamespace(MarkItDown=FakeMarkItDown),
-    )
-    monkeypatch.setitem(sys.modules, "azure", azure_module)
-    monkeypatch.setitem(sys.modules, "azure.identity", azure_identity_module)
-    azure_identity_module.DefaultAzureCredential = FakeDefaultAzureCredential
-    monkeypatch.delenv("AZURE_OCR_API_KEY", raising=False)
+    monkeypatch.setattr(DocumentIntelligenceClient, "__init__", init)
+    monkeypatch.setattr(DocumentIntelligenceClient, "begin_analyze_document", analyze)
     monkeypatch.setenv("AZURE_API_KEY", "should-not-be-used")
+    if with_key:
+        monkeypatch.setenv("AZURE_OCR_API_KEY", " secret-key ")
+    else:
+        monkeypatch.delenv("AZURE_OCR_API_KEY", raising=False)
+        monkeypatch.setattr(DefaultAzureCredential, "__init__", lambda self: None)
 
-    result = conversion._convert_with_markitdown(
-        "scan.png",
-        conversion.ConversionOptions(
-            ocr_enabled=True,
-            docintel_endpoint="https://example.cognitiveservices.azure.com/",
-        ),
-        use_docintel=True,
+    outcome = conversion.convert_file_with_details(
+        str(source), conversion.ConversionOptions(ocr_enabled=True, docintel_endpoint=endpoint),
+    )
+    assert outcome.backend == conversion.BACKEND_AZURE
+    assert outcome.markdown == "azure text"
+    assert captured["document"] == source.read_bytes()
+    assert captured["features"] == ["formulas", "ocrHighResolution", "styleFont"]
+    assert captured["endpoint"] == endpoint
+    if with_key:
+        assert isinstance(captured["credential"], AzureKeyCredential)
+        assert captured["credential"].key == "secret-key"
+    else:
+        assert isinstance(captured["credential"], DefaultAzureCredential)
+
+
+def test_failed_azure_cannot_label_a_native_pdf_heading_as_complete_ocr(
+    monkeypatch, conversion, pdf_factory,
+):
+    from azure.ai.documentintelligence import DocumentIntelligenceClient
+
+    source = pdf_factory("mixed.pdf", [{"text": "Native heading", "image": True}])
+    calls = []
+
+    def reject(self, **kwargs):
+        calls.append("azure")
+        raise RuntimeError("Azure offline")
+
+    monkeypatch.setenv("AZURE_OCR_API_KEY", "fixture-key")
+    monkeypatch.setattr(DocumentIntelligenceClient, "begin_analyze_document", reject)
+    monkeypatch.setattr(conversion, "_run_tesseract_ocr", lambda *_args: "Scanned body")
+    outcome = conversion.convert_file_with_details(
+        str(source),
+        conversion.ConversionOptions(ocr_enabled=True, docintel_endpoint="https://example.invalid/"),
     )
 
-    assert result == "azure text"
-    assert captured["docintel_endpoint"] == "https://example.cognitiveservices.azure.com/"
-    assert isinstance(captured["docintel_credential"], FakeDefaultAzureCredential)
+    assert calls == ["azure"]
+    assert outcome.backend == conversion.BACKEND_LOCAL
+    assert outcome.markdown.index("Native heading") < outcome.markdown.index("Scanned body")
 
 
 def test_test_azure_ocr_connection_uses_admin_client_with_api_key(monkeypatch, conversion):
@@ -2330,7 +2363,20 @@ def test_test_http_ocr_connection_reports_missing_route(monkeypatch, conversion)
     assert "responded with 404" in str(exc_info.value)
 
 
-def test_test_glmocr_ollama_connection_checks_model(monkeypatch, conversion):
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_http_ocr_connection_rejects_access_errors_without_sending_secrets(monkeypatch, conversion, status):
+    monkeypatch.setenv("OCR_HTTP_API_KEY", "fixture-key")
+    monkeypatch.setattr(
+        conversion.requests, "options", lambda url, timeout: types.SimpleNamespace(status_code=status),
+    )
+    options = conversion.ConversionOptions(http_ocr_endpoint="https://example.invalid/ocr")
+    with pytest.raises(RuntimeError, match=str(status)) as error:
+        conversion.test_http_ocr_connection(options)
+    assert "fixture-key" not in str(error.value)
+
+
+@pytest.mark.parametrize("model", ["glm-ocr", "glm-ocr:latest"])
+def test_test_glmocr_ollama_connection_checks_model(monkeypatch, conversion, model):
     captured = {}
 
     class FakeResponse:
@@ -2354,11 +2400,11 @@ def test_test_glmocr_ollama_connection_checks_model(monkeypatch, conversion):
             glmocr_mode=conversion.GLMOCR_MODE_OLLAMA,
             glmocr_ollama_host="localhost",
             glmocr_ollama_port=11434,
-            glmocr_ollama_model="glm-ocr:latest",
+            glmocr_ollama_model=model,
         )
     )
 
-    assert message == "GLM-OCR Ollama is reachable and `glm-ocr:latest` is installed."
+    assert message == f"GLM-OCR Ollama is reachable and `{model}` is installed."
     assert captured == {"url": "http://localhost:11434/api/tags", "timeout": 10}
 
 
@@ -2383,6 +2429,53 @@ def test_test_glmocr_ollama_connection_reports_missing_model(monkeypatch, conver
         )
 
     assert "model `glm-ocr:latest` is not installed" in str(exc_info.value)
+
+
+def test_local_ocr_rejects_a_directory_without_running_it(conversion, tmp_path):
+    options = conversion.ConversionOptions(ocr_enabled=True, tesseract_path=str(tmp_path))
+    result = conversion.validate_ocr_setup(options)
+    assert not result.ok and "Tesseract" in result.message
+
+
+@pytest.mark.parametrize("languages", ["", "eng+deu", "eng+~fra"])
+def test_local_ocr_check_uses_configured_binary_without_documents(
+    conversion, monkeypatch, languages,
+):
+    import subprocess
+
+    def fake_run(args, **kwargs):
+        assert args == ["/custom path/tesseract", "--list-langs"]
+        assert kwargs["timeout"] == 10
+        assert not kwargs.get("shell")
+        return subprocess.CompletedProcess(args, 0, stdout="List of available languages (2):\neng\ndeu\n")
+
+    monkeypatch.setattr(conversion.shutil, "which", lambda command: command)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    options = conversion.ConversionOptions(
+        ocr_enabled=True, tesseract_path="/custom path/tesseract", ocr_languages=languages,
+    )
+    message = conversion.test_ocr_provider_connection(options)
+    assert "Tesseract" in message and (languages or "eng") in message
+
+
+def test_local_ocr_check_reports_missing_language_and_timeout(monkeypatch, conversion):
+    import subprocess
+
+    monkeypatch.setattr(conversion.shutil, "which", lambda command: command)
+    options = conversion.ConversionOptions(ocr_enabled=True, ocr_languages="eng+deu")
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout="Languages:\neng\n"),
+    )
+    with pytest.raises(RuntimeError, match="deu"):
+        conversion.test_ocr_provider_connection(options)
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("tesseract", 10)
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    with pytest.raises(RuntimeError, match="timed out"):
+        conversion.test_ocr_provider_connection(options)
 
 
 def test_validate_ocr_setup_reports_disabled_ocr(conversion):
@@ -2429,6 +2522,19 @@ def test_validate_ocr_setup_requires_azure_endpoint_or_tesseract(
     assert result.message == (
         "Azure + Tesseract needs an Azure endpoint or a usable Tesseract executable."
     )
+
+
+@pytest.mark.parametrize("options", [
+    {"docintel_endpoint": "example.azure.com"},
+    {"ocr_provider": "http", "http_ocr_endpoint": "http://localhost:99999/ocr"},
+    {"ocr_provider": "glmocr", "glmocr_mode": "sdk_server", "glmocr_sdk_server_url": "file:///tmp/ocr"},
+    {"ocr_provider": "glmocr", "glmocr_mode": "ollama", "glmocr_ollama_host": "invalid host"},
+])
+def test_ocr_validation_rejects_malformed_endpoints(conversion, options):
+    result = conversion.validate_ocr_setup(conversion.ConversionOptions(
+        ocr_enabled=True, ocr_fallback_enabled=False, **options,
+    ))
+    assert not result.ok and "URL" in result.message
 
 
 def test_validate_ocr_setup_requires_http_endpoint(conversion):
@@ -2719,6 +2825,30 @@ def test_conversion_worker_reuses_markitdown_instance_for_native_files(
     ]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS maps /tmp to /private/tmp")
+def test_tesseract_uses_real_mac_temp_path_and_removes_image(monkeypatch, conversion):
+    from PIL import Image
+    import pytesseract
+
+    paths = []
+
+    def recognise(source, **options):
+        path = Path(source)
+        paths.append(path)
+        assert path.is_absolute() and path == path.resolve()
+        assert options["lang"] == "eng"
+        with Image.open(path) as saved:
+            assert saved.size == (28, 12)
+        return "Document"
+
+    monkeypatch.setattr(conversion.tempfile, "gettempdir", lambda: "/tmp")
+    monkeypatch.setattr(pytesseract, "image_to_string", recognise)
+    with Image.new("RGB", (28, 12)) as page:
+        result = conversion._run_tesseract_ocr(page, conversion.ConversionOptions(ocr_languages="eng"))
+    assert result == "Document"
+    assert len(paths) == 1 and not paths[0].exists()
+
+
 def test_run_tesseract_ocr_resets_executable_path_when_custom_path_is_cleared(
     monkeypatch,
     conversion,
@@ -2731,14 +2861,14 @@ def test_run_tesseract_ocr_resets_executable_path_when_custom_path_is_cleared(
 
     monkeypatch.setitem(sys.modules, "pytesseract", fake_pytesseract)
 
-    first_result = conversion._run_tesseract_ocr(
-        object(),
-        conversion.ConversionOptions(tesseract_path=" /custom/tesseract "),
-    )
-    second_result = conversion._run_tesseract_ocr(
-        object(),
-        conversion.ConversionOptions(),
-    )
+    from PIL import Image
+
+    with Image.new("RGB", (12, 12)) as image:
+        first_result = conversion._run_tesseract_ocr(
+            image,
+            conversion.ConversionOptions(tesseract_path=" /custom/tesseract "),
+        )
+        second_result = conversion._run_tesseract_ocr(image, conversion.ConversionOptions())
 
     assert first_result == "ocr text"
     assert second_result == "ocr text"

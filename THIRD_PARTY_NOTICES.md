@@ -23,6 +23,12 @@ terms.
 
 ## Conversion, OCR, And Document Processing
 
+- Apple Vision uses the system framework on supported Macs.
+- Optional downloads include [IBM Granite Docling V2 500M MLX](https://huggingface.co/ibm-granite/granite-docling-v2-500m-mlx)
+  and [Tesseract fast language data](https://github.com/tesseract-ocr/tessdata_fast).
+  The app ships the installer and an environment specification. Model weights,
+  language data and the optional MLX environment download separately on request.
+
 - MarkItDown: MIT License.
 - anydoc / firecrawl-anydoc: MIT License.
 - markitdown-pdf-images: MIT License.

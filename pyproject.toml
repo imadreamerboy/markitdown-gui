@@ -1,30 +1,31 @@
 [build-system]
-requires = ["setuptools>=83.0"]
+requires = ["setuptools>=84.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "markitdowngui"
-version = "0.1.0"
+version = "1.7.0"
 description = "A GUI wrapper for MarkItDown to convert files to Markdown via drag-and-drop."
 authors = [{name = "imadreamerboy", email = "jonas@imadreamerboy.com"}]
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 readme = "README.md"
-requires-python = ">=3.10,<3.15"
+requires-python = ">=3.11.5,<3.15"
 dependencies = [
-    "firecrawl-anydoc==0.2.4",
-    "markitdown[az-doc-intel,docx,pdf,pptx,xls,xlsx]==0.1.8",
-    "pypdfium2>=5.14.0",
-    "pdf-inspector==1.25.2",
+    "firecrawl-anydoc==0.2.5",
+    "markitdown[az-doc-intel,docx,pdf,pptx,xls,xlsx]==0.1.10",
+    "pypdfium2>=5.16.0",
+    "pdf-inspector==1.27.2",
+    "pillow>=13.0.0",
     "pytesseract",
-    "pyside6-essentials>=6.12.0",
+    "pyside6-essentials>=6.12.1",
     "glmocr==0.1.5",
     "markitdown-pdf-images @ git+https://github.com/imadreamerboy/markitdown-pdf-images.git@b1e2fafec9545acd5713974a32a2f7fe7a37b7f4",
 ]
 
 [project.urls]
-Homepage = "https://github.com/imadreamerboy/markitdowngui"
-Repository = "https://github.com/imadreamerboy/markitdowngui"
+Homepage = "https://github.com/imadreamerboy/markitdown-gui"
+Repository = "https://github.com/imadreamerboy/markitdown-gui"
 
 [tool.setuptools.packages.find]
 include = ["markitdowngui*"]
@@ -33,6 +34,7 @@ include = ["markitdowngui*"]
 markitdowngui = [
     "qml/**/*.qml",
     "resources/*",
+    "resources/readers/*",
     "resources/icons/*.svg",
     "resources/icons/light/*.svg",
     "resources/icons/LICENSE.lucide.txt",
@@ -49,6 +51,7 @@ test = [
 ]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 pythonpath = [
   "."
 ]

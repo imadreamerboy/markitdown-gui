@@ -1,4 +1,5 @@
 import importlib
+from importlib.metadata import version
 import json
 import subprocess
 import sys
@@ -25,9 +26,34 @@ def test_real_native_package_checks_write_receipt_and_clean_fixture(tmp_path, mo
     assert set(report["checks"]) == set(package_check.BACKENDS)
     assert all(check["status"] == "passed" for check in report["checks"].values())
     assert all(check["duration_seconds"] >= 0 for check in report["checks"].values())
+    assert report["checks"]["markitdown"]["version"] == version("markitdown")
+    assert report["checks"]["markitdown"]["sentinel_extracted"] is True
+    assert report["checks"]["pdf_inspector"]["page_count"] == 1
+    assert report["checks"]["pdf_images"]["pillow"] == version("pillow")
+    assert report["checks"]["pdf_images"]["text_and_image_verified"] is True
     assert report["checks"]["glmocr"]["pdf_payload_verified"] is True
     assert report["checks"]["glmocr"]["localhost_requests"] == 1
     assert list(tmp_path.iterdir()) == [report_path]
+
+
+def test_packaged_reader_check_skips_uninstalled_models_and_rejects_bad_ocr(monkeypatch):
+    from markitdowngui.core import readers
+
+    monkeypatch.setattr(readers, "vision_supported", lambda: True)
+    monkeypatch.setattr(readers, "docling_supported", lambda: True)
+    monkeypatch.setattr(readers, "docling_ready", lambda: False)
+
+    def read(provider, images, *, on_completed, on_layout):
+        assert provider == "vision" and images[0].is_file()
+        return ["North Station 42"]
+
+    monkeypatch.setattr(readers, "read_pages", read)
+    report = package_check._check_mac_readers()
+    assert report["vision"]["status"] == "passed"
+    assert report["docling"]["status"] == "unavailable"
+    monkeypatch.setattr(readers, "read_pages", lambda *args, **kwargs: ["Something else"])
+    with pytest.raises(RuntimeError, match="vision did not read"):
+        package_check._check_mac_readers()
 
 
 def test_failure_receipt_has_traceback_without_console(tmp_path, monkeypatch):

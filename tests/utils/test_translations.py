@@ -196,3 +196,15 @@ def test_home_translation_keys_exist():
     for lang in TRANSLATIONS:
         for key in required_keys:
             assert key in TRANSLATIONS[lang]
+
+
+def test_workspace_strings_include_the_same_placeholders_in_every_language():
+    keys = {key for key in TRANSLATIONS["en"] if key.startswith("workspace_")}
+    assert keys
+    for language, values in TRANSLATIONS.items():
+        assert keys <= values.keys(), language
+        for key in keys:
+            assert values[key].strip(), (language, key)
+            assert sorted(re.findall(r"\{[^}]+\}", values[key])) == sorted(
+                re.findall(r"\{[^}]+\}", TRANSLATIONS["en"][key])
+            ), (language, key)

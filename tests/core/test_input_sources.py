@@ -8,6 +8,7 @@ from pathlib import Path
 
 from markitdowngui.core.input_sources import (
     BATCH_URL_LIMIT,
+    OutputNameRules,
     collect_folder_files,
     decode_batch_url_file,
     is_web_url,
@@ -18,6 +19,16 @@ from markitdowngui.core.input_sources import (
     source_output_stem,
     source_relative_label,
 )
+
+
+@pytest.mark.parametrize("fold_case", [False, True])
+@pytest.mark.parametrize("normalize_unicode", [False, True])
+def test_output_name_rules_treat_case_and_unicode_independently(tmp_path, fold_case, normalize_unicode):
+    rules = OutputNameRules(fold_case=fold_case, normalize_unicode=normalize_unicode)
+    key = rules.key(tmp_path / "café.md")
+    assert (rules.key(tmp_path / "Café.md") == key) == fold_case
+    assert (rules.key(tmp_path / "cafe\u0301.md") == key) == normalize_unicode
+    assert (rules.key(tmp_path / "Cafe\u0301.md") == key) == (fold_case and normalize_unicode)
 
 
 def test_is_web_url_accepts_http_and_https():

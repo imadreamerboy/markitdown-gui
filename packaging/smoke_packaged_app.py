@@ -101,7 +101,7 @@ def run_backend_checks(executable: Path, report_path: Path) -> int:
             check=False,
         )
         receipt = json.loads(report_path.read_text(encoding="utf-8"))
-        expected = {"anydoc", "pdf_inspector", "pdfium", "glmocr"}
+        expected = {"markitdown", "anydoc", "pdf_inspector", "pdfium", "pdf_images", "glmocr"}
         checks = receipt.get("checks", {})
         if (
             result.returncode != 0

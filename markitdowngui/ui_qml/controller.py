@@ -1,28 +1,36 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 import re
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, Property, QProcess, QThread, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QPalette, QTextDocument
+from PySide6.QtCore import QDir, QObject, Property, QProcess, QThread, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QPalette
 
+from markitdowngui.core import readers
+from markitdowngui.ui_qml.conversion_worker import ConversionWorker
+from markitdowngui.ui_qml.page_review import PageReview
 from markitdowngui.core.conversion import (
+    ANYDOC_EXTENSIONS,
     AZURE_OCR_API_KEY_ENV_VAR,
+    BACKEND_NATIVE,
     DEFAULT_HTTP_OCR_API_KEY_ENV,
     DEFAULT_HTTP_OCR_TIMEOUT_SECONDS,
     DEFAULT_GLMOCR_OLLAMA_HOST,
     DEFAULT_GLMOCR_OLLAMA_MODEL,
     DEFAULT_GLMOCR_OLLAMA_PORT,
     DEFAULT_GLMOCR_SDK_SERVER_URL,
+    DOCX_EXTENSION,
     FOLDER_INPUT_EXTENSIONS,
     GLMOCR_API_KEY_ENV_VAR,
     GLMOCR_MODE_OLLAMA,
     GLMOCR_MODE_SDK_SERVER,
     IMAGE_EXTENSIONS,
+    LOCAL_PROVIDERS,
     OCR_PROVIDER_AZURE_TESSERACT,
     OCR_PROVIDER_GLMOCR,
     OCR_PROVIDER_HTTP,
@@ -31,15 +39,15 @@ from markitdowngui.core.conversion import (
     ZHIPU_API_KEY_ENV_VAR,
     ConversionOutcome,
     ConversionOptions,
-    ConversionWorker,
-    get_ocr_provider_specs,
     test_ocr_provider_connection,
     validate_ocr_setup,
 )
 from markitdowngui.core.file_utils import FileManager
+from markitdowngui.core.ocr_providers import OCR_PROVIDER_LABELS
 from markitdowngui.core.input_sources import (
     BATCH_URL_LIMIT,
     BatchUrlParseResult,
+    OutputNameRules,
     collect_folder_files,
     decode_batch_url_file,
     is_web_url,
@@ -59,10 +67,10 @@ from markitdowngui.core.markdown_assets import (
     prepare_markdown_for_clipboard,
     prepare_markdown_for_separate_save_transaction,
     prepare_markdown_text_for_clipboard,
-    rewrite_markdown_for_preview,
 )
 from markitdowngui.core.settings import SettingsManager
-from markitdowngui.ui_qml.models import QueueModel, ResultModel
+from markitdowngui.ui_qml.models import QueueModel, ResultFilter, ResultItem, ResultModel
+from markitdowngui.ui_qml.preview import render_preview
 from markitdowngui.utils.logger import AppLogger, build_diagnostic_report
 from markitdowngui.utils.packaged_updater import (
     PackagedUpdateError,
@@ -195,6 +203,10 @@ class AppController(QObject):
     pausedChanged = Signal()
     queueChanged = Signal()
     resultsChanged = Signal()
+    inputsAdded = Signal(int)
+    exportChanged = Signal()
+    filterChanged = Signal()
+    visibleSelectionChanged = Signal()
     selectedResultChanged = Signal()
     previewModeChanged = Signal()
     settingsChanged = Signal()
@@ -204,8 +216,10 @@ class AppController(QObject):
     updateInstallChanged = Signal()
     sourceUpdateChanged = Signal()
     ocrConnectionTestChanged = Signal()
+    ocrCheckFinished = Signal(str, str)
     diagnosticsChanged = Signal()
     discardResultsRequested = Signal(str)
+    discardInputRequested = Signal(str)
     closeApproved = Signal()
     urlQueued = Signal(str)
     batchUrlsQueued = Signal()
@@ -215,9 +229,23 @@ class AppController(QObject):
     def __init__(self) -> None:
         super().__init__()
         self.settings = SettingsManager()
+        self._reader = PageReview(self)
+        self._clipboard_dir = None
         self.file_manager = FileManager()
-        self.queue_model = QueueModel()
         self.result_model = ResultModel()
+        self.queue_model = QueueModel(self.result_model)
+        self.result_filter = ResultFilter(self.result_model)
+        # All three models belong to the GUI thread. Tear down the proxy and
+        # its sources with their controller, independently of Python GC timing.
+        for model in (self.result_filter, self.queue_model, self.result_model):
+            model.setParent(self)
+        self.result_model.selectionChanged.connect(self.exportChanged)
+        self.saveDefaultsChanged.connect(self.exportChanged)
+        self.queueChanged.connect(self.conversionActivityChanged)
+        self.selectedResultChanged.connect(self.visibleSelectionChanged)
+        self.filterChanged.connect(self.visibleSelectionChanged)
+        self.resultsChanged.connect(self.visibleSelectionChanged)
+        self._reported_sources: set[str] = set()
         self.worker: ConversionWorker | None = None
         self._status = "Ready to convert"
         self._progress = 0
@@ -228,6 +256,7 @@ class AppController(QObject):
         self._paused = False
         self._selected_result_index = -1
         self._preview_mode = "rendered"
+        self._preview_cache: tuple[tuple[str, bool, str], str] | None = None
         self._anydoc_override: bool | None = None
         # Folder inputs remember their picked root so queue labels and output
         # names can stay unique when nested files share a filename.
@@ -237,7 +266,6 @@ class AppController(QObject):
         # outlive the next conversion worker until the result set is cleared.
         self._temp_asset_roots: set[str] = set()
         self._cancel_requested = False
-        self._unsaved_result_sources: set[str] = set()
         self._pending_result_discard: Callable[[], None] | None = None
         self._pending_update_helper: Path | None = None
         self._update_checker: UpdateChecker | None = None
@@ -258,6 +286,133 @@ class AppController(QObject):
         self._source_update_status = ""
         self._ocr_connection_tester: OcrConnectionTester | None = None
         self._ocr_connection_test_running = False
+
+    @Property(QObject, constant=True)
+    def reader(self):
+        return self._reader
+
+    @Property(bool, notify=selectedResultChanged)
+    def canReviewPages(self):
+        item = self.result_model.item_at(self._selected_result_index)
+        return bool(item and item.outcome.pages and not item.failed)
+
+    @Property(bool, notify=settingsChanged)
+    def instant(self):
+        return self.settings.get_instant()
+
+    @Slot(bool)
+    def setInstant(self, value):
+        self.settings.set_instant(value)
+        self.settingsChanged.emit()
+
+    @Property(bool, notify=settingsChanged)
+    def quickVision(self) -> bool:
+        return (self.reader.visionAvailable and not self.ocrEnabled
+                and self.settings.get_quick_vision())
+
+    @Slot(bool)
+    def setQuickVision(self, value: bool) -> None:
+        self.settings.set_quick_vision(value)
+        self.settingsChanged.emit()
+        self.diagnosticsChanged.emit()
+
+    @Property(str, notify=settingsChanged)
+    def readerChoice(self) -> str:
+        """One effective selection for the workspace and settings, including old profiles."""
+        if self.quickVision:
+            return readers.VISION
+        if not self.ocrEnabled:
+            return OCR_PROVIDER_NONE
+        return self.ocrProvider
+
+    @Property(bool, notify=settingsChanged)
+    def readerMaySendFiles(self) -> bool:
+        """Only explicit conversion can start a server-capable configuration."""
+        return self.ocrEnabled and self.ocrProvider not in LOCAL_PROVIDERS and (
+            self.ocrProvider != OCR_PROVIDER_AZURE_TESSERACT or bool(self.docintelEndpoint)
+            or self.ocrFallbackProvider == OCR_PROVIDER_HTTP
+        )
+
+    @Slot(str)
+    def setReaderChoice(self, choice: str) -> None:
+        if self._converting or self.reader.busy:
+            return
+        if choice == OCR_PROVIDER_NONE:
+            self.settings.set_quick_vision(False)
+            self.settings.set_ocr_enabled(False)
+        elif choice == readers.VISION and self.reader.visionAvailable:
+            self.settings.set_ocr_enabled(False)
+            self.settings.set_quick_vision(True)
+        elif choice == "vision_all" or choice in OCR_PROVIDER_LABELS:
+            self.settings.set_quick_vision(False)
+            self.settings.set_ocr_enabled(True)
+            self.setOcrProvider(readers.VISION if choice == "vision_all" else choice)
+            return
+        else:
+            return
+        self.settingsChanged.emit()
+        self.diagnosticsChanged.emit()
+
+    @Slot("QVariant", result=bool)
+    def openInputs(self, values):
+        paths = self._paths_from_variant(values)
+        single = (not self.hasQueue and len(paths) == 1 and not is_web_url(paths[0])
+                  and Path(paths[0]).is_file())
+        if not self.addDroppedInputs(values):
+            return False
+        if single and self.instant:
+            self._quick_convert(paths[0])
+        return True
+
+    def _quick_convert(self, path: str) -> None:
+        # Keep network-capable configurations and mixed batches in the queue.
+        if self.reader.busy or self.pendingCount != 1:
+            return
+        if not self.ocrEnabled and not self.quickVision and Path(path).suffix.lower() in IMAGE_EXTENSIONS:
+            self.toastRequested.emit("error", self.translate("reader_choose"))
+            return
+        if self.readerMaySendFiles:
+            return
+        self.convert()
+
+    @Property(bool, constant=True)
+    def finderSupported(self):
+        return sys.platform == "darwin" and bool(getattr(sys, "frozen", False))
+
+    @Slot()
+    def installFinderAction(self):
+        from markitdowngui.core.finder import write_quick_action
+
+        if not self.finderSupported:
+            return
+        try:
+            workflow = write_quick_action(readers.reader_home().parent, sys.executable)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(workflow))):
+                raise OSError(f"Could not open {workflow}")
+        except OSError as exc:
+            self.toastRequested.emit("error", str(exc))
+
+    @Slot(result=bool)
+    def pasteImage(self):
+        if self._queue_change_locked():
+            return False
+        image = QGuiApplication.clipboard().image()
+        if image.isNull():
+            self.toastRequested.emit("error", self.translate("reader_no_clipboard"))
+            return False
+        if self._clipboard_dir is None:
+            self._clipboard_dir = tempfile.TemporaryDirectory(prefix="markitdown-paste-")
+        directory = Path(self._clipboard_dir.name).resolve()
+        source = directory / f"Screenshot {len(list(directory.iterdir())) + 1}.png"
+        if not image.save(str(source), "PNG"):
+            self.toastRequested.emit("error", self.translate("reader_paste_failed"))
+            return False
+        return self.openInputs([str(source)])
+
+    def _cleanup_clipboard(self):
+        if self._clipboard_dir:
+            self._clipboard_dir.cleanup()
+            self._clipboard_dir = None
 
     @Property(QObject, constant=True)
     def queueModel(self) -> QueueModel:
@@ -297,34 +452,141 @@ class AppController(QObject):
 
     @Property(bool, notify=queueChanged)
     def hasQueue(self) -> bool:
-        return bool(self.queue_model.sources())
+        return self.queueCount > 0
 
     @Property(int, notify=queueChanged)
     def queueCount(self) -> int:
         return self.queue_model.rowCount()
 
+    @Property("QVariantMap", notify=queueChanged)
+    def queueOptions(self) -> dict[str, bool]:
+        """Only offer options that apply to local files in this queue."""
+        extensions = {
+            os.path.splitext(source)[1].lower()
+            for source in self.queue_model.sources()
+            if "://" not in source or not is_web_url(source)
+        }
+        return {
+            "reader": PDF_EXTENSION in extensions or not extensions.isdisjoint(IMAGE_EXTENSIONS),
+            "pdf": PDF_EXTENSION in extensions,
+            "docx": DOCX_EXTENSION in extensions,
+            "anydoc": not extensions.isdisjoint(ANYDOC_EXTENSIONS),
+            "workbook": ".xlsx" in extensions,
+        }
+
+    @Property(int, notify=conversionActivityChanged)
+    def pendingCount(self) -> int:
+        # In a workspace, every completed input has exactly one result, including errors.
+        return max(0, self.queueCount - self.resultCount)
+
+    @Property(str, notify=conversionActivityChanged)
+    def activeSource(self) -> str:
+        return self._active_source
+
     @Property(bool, notify=resultsChanged)
     def hasResults(self) -> bool:
-        return self.result_model.rowCount() > 0
+        return self.resultCount > 0
+
+    @Property(int, notify=resultsChanged)
+    def resultCount(self) -> int:
+        return self.result_model.rowCount()
+
+    @Property(int, notify=resultsChanged)
+    def successfulResultCount(self) -> int:
+        return self.resultCount - self.failedResultCount
 
     @Property(bool, notify=resultsChanged)
     def hasSuccessfulResults(self) -> bool:
-        return bool(self._successful_result_items())
+        return self.successfulResultCount > 0
 
     @Property(bool, notify=resultsChanged)
     def hasUnsavedSuccessfulResults(self) -> bool:
-        successful_sources = {
-            item.source for item in self._successful_result_items()
-        }
-        return bool(self._unsaved_result_sources & successful_sources)
+        return bool(self.result_model.unsaved_sources)
+
+    @Property(int, notify=resultsChanged)
+    def unsavedCount(self) -> int:
+        return len(self.result_model.unsaved_sources)
 
     @Property(bool, notify=resultsChanged)
     def hasFailedResults(self) -> bool:
-        return bool(self._failed_result_items())
+        return self.failedResultCount > 0
 
     @Property(int, notify=resultsChanged)
     def failedResultCount(self) -> int:
-        return len(self._failed_result_items())
+        return self.result_model.failed_count
+
+    @Property(QObject, constant=True)
+    def filteredResults(self) -> ResultFilter:
+        return self.result_filter
+
+    @Property(str, notify=filterChanged)
+    def resultQuery(self) -> str:
+        return self.result_filter.query
+
+    @Property(bool, notify=filterChanged)
+    def failedOnly(self) -> bool:
+        return self.result_filter.failed_only
+
+    @Property(int, notify=visibleSelectionChanged)
+    def visibleResultIndex(self) -> int:
+        return self.result_filter.visible_row(self._selected_result_index)
+
+    @Property(bool, notify=visibleSelectionChanged)
+    def hasSuccessfulMatches(self) -> bool:
+        if self.failedOnly:
+            return False
+        if self.result_filter.rowCount() > self.failedResultCount:
+            return True
+        return any(
+            not self.result_filter.index(row, 0).data(ResultModel.FailedRole)
+            for row in range(self.result_filter.rowCount())
+        )
+
+    @Property(int, notify=exportChanged)
+    def exportCount(self) -> int:
+        return self.result_model.included_count
+
+    @Property(int, notify=exportChanged)
+    def exportWordCount(self) -> int:
+        return self.result_model.included_words
+
+    @Property(str, notify=selectedResultChanged)
+    def selectedDetail(self) -> str:
+        item = self.result_model.item_at(self._selected_result_index)
+        if not item:
+            return ""
+        key, page = item.review_hint
+        if key:
+            return self.translate(key).format(page=page)
+        if self.resultCount != 1 or item.failed:
+            return item.source
+        if item.outcome.backend == BACKEND_NATIVE and item.source.lower().endswith(".xlsx") and not item.edited:
+            return self.translate("workspace_sheet_raw")
+        return item.backend_label + " · " + self.translate("qml_word_count").replace(
+            "{count}", str(item.word_count)
+        )
+
+    @Property(str, notify=selectedResultChanged)
+    def selectedName(self) -> str:
+        item = self.result_model.item_at(self._selected_result_index)
+        return item.name if item else ""
+
+    @Property(str, notify=selectedResultChanged)
+    def selectedSource(self) -> str:
+        item = self.result_model.item_at(self._selected_result_index)
+        return item.source if item else ""
+
+    @Property(bool, notify=selectedResultChanged)
+    def selectedEdited(self) -> bool:
+        item = self.result_model.item_at(self._selected_result_index)
+        return bool(item and item.edited)
+
+    @Property(str, notify=selectedResultChanged)
+    def originalMarkdown(self) -> str:
+        item = self.result_model.item_at(self._selected_result_index)
+        if item and item.original_markdown is not None:
+            return item.original_markdown
+        return self.selectedMarkdown
 
     @Property(int, notify=selectedResultChanged)
     def selectedResultIndex(self) -> int:
@@ -353,16 +615,32 @@ class AppController(QObject):
 
     @Property(str, notify=selectedResultChanged)
     def selectedPreviewHtml(self) -> str:
-        item = self.result_model.item_at(self._selected_result_index)
-        if not item:
+        item = self.result_model.item_at(self.selectedResultIndex)
+        if not item or item.failed:
             return ""
-        markdown = rewrite_markdown_for_preview(
-            item.outcome.markdown,
-            item.outcome.assets,
+        if item.outcome.assets:
+            # Files can disappear between reads. Recheck the local allow-list.
+            return self.previewMarkdown(item.outcome.markdown)
+        key = (item.outcome.markdown, self.darkMode, self.currentLanguage)
+        if self._preview_cache and self._preview_cache[0] == key:
+            return self._preview_cache[1]
+        html = self.previewMarkdown(item.outcome.markdown)
+        # Keep a single bounded result for switching between Markdown and preview.
+        self._preview_cache = (key, html) if len(html) <= 4_000_000 else None
+        return html
+
+    @Slot(str, result=str)
+    @Slot(str, str, result=str)
+    def previewMarkdown(self, text: str, source: str | None = None) -> str:
+        row = self.selectedResultIndex if source is None else self.result_model.row_for(source)
+        item = self.result_model.item_at(row)
+        if not item or item.failed:
+            return ""
+        html = self._compact_preview_html(
+            render_preview(text, item.outcome.assets, self.translate("workspace_linked_image"))
         )
-        doc = QTextDocument()
-        doc.setMarkdown(markdown)
-        html = self._compact_preview_html(doc.toHtml())
+        link_color = "#88c0d0" if self.darkMode else "#687700"
+        html = html.replace('style=" color:#0000ff;"', f'style=" color:{link_color};"')
         return f"<style>{self._preview_css()}</style>{html}"
 
     @Property(str, notify=previewModeChanged)
@@ -417,24 +695,29 @@ class AppController(QObject):
     def outputFolderUrl(self) -> str:
         return self._folder_url(self.settings.get_default_output_folder())
 
-    @Property(str, notify=saveDefaultsChanged)
+    @Property(str, notify=exportChanged)
     def suggestedCombinedOutputUrl(self) -> str:
         output_dir = self.settings.get_default_output_folder()
         if not output_dir:
             return ""
 
-        items = self._successful_result_items()
+        items = self.result_model.included_items()
         if not items:
             return ""
         stem = source_output_stem(items[0].source) if len(items) == 1 else "converted"
-        output_path = Path(output_dir) / f"{stem}{self.settings.get_default_output_format()}"
-        return QUrl.fromLocalFile(str(output_path)).toString()
+        name = f"{stem}{self.settings.get_default_output_format()}"
+        # A suggested name should be portable and must not write a probe file.
+        rules = OutputNameRules(fold_case=True, normalize_unicode=True)
+        output_path = self._unique_output_path(
+            output_dir, name, input_paths=self._input_paths(rules), rules=rules,
+        )
+        return QUrl.fromLocalFile(output_path).toString()
 
-    @Property(str, notify=saveDefaultsChanged)
+    @Property(str, notify=exportChanged)
     def suggestedSeparateOutputFolderUrl(self) -> str:
         return self._folder_url(self._dialog_output_dir())
 
-    @Property(bool, notify=saveDefaultsChanged)
+    @Property(bool, notify=exportChanged)
     def canSaveSeparateWithoutDialog(self) -> bool:
         return self._can_save_separate_without_dialog()
 
@@ -536,14 +819,11 @@ class AppController(QObject):
     def ocrProviderOptions(self) -> list[dict[str, object]]:
         return [
             {
-                "id": spec.provider_id,
-                "label": spec.label,
-                "detail": spec.detail,
-                "capabilities": list(spec.capabilities),
-                "settingsGroup": spec.settings_group,
-                "fallbackAllowed": spec.fallback_allowed,
+                "id": provider,
+                "label": label,
+                "local": provider in LOCAL_PROVIDERS,
             }
-            for spec in get_ocr_provider_specs()
+            for provider, label in OCR_PROVIDER_LABELS.items()
         ]
 
     @Property("QVariant", constant=True)
@@ -576,7 +856,17 @@ class AppController(QObject):
 
     @Property(str, notify=settingsChanged)
     def ocrLanguages(self) -> str:
-        return self.settings.get_ocr_languages()
+        return "eng+deu" if self.useAppTessdata else self.settings.get_ocr_languages()
+
+    @Property(bool, notify=settingsChanged)
+    def useAppTessdata(self) -> bool:
+        return self.settings.get_use_app_tessdata()
+
+    @Slot(bool)
+    def setUseAppTessdata(self, value: bool) -> None:
+        self.settings.set_use_app_tessdata(value)
+        self.settingsChanged.emit()
+        self.diagnosticsChanged.emit()
 
     @Property(str, notify=settingsChanged)
     def tesseractPath(self) -> str:
@@ -695,13 +985,6 @@ class AppController(QObject):
                 BATCH_URL_LIMIT,
             )
             return False
-        if not self._has_new_queue_sources(sources):
-            return False
-        if self._request_result_discard(
-            "add inputs to the queue",
-            lambda: self._add_files_to_queue(sources),
-        ):
-            return False
         return self._add_files_to_queue(sources)
 
     @Slot("QVariant", result=bool)
@@ -789,17 +1072,7 @@ class AppController(QObject):
                 BATCH_URL_LIMIT,
             )
             return False
-        if not self._has_new_queue_sources(unique_sources):
-            return False
 
-        def action() -> bool:
-            return self._add_files_to_queue(
-                unique_sources,
-                folder_roots=folder_roots,
-            )
-
-        if self._request_result_discard("add inputs to the queue", action):
-            return False
         return self._add_files_to_queue(unique_sources, folder_roots=folder_roots)
 
     def _add_files_to_queue(
@@ -808,19 +1081,28 @@ class AppController(QObject):
         *,
         folder_roots: dict[str, str] | None = None,
     ) -> bool:
+        first_row = self.queueCount
+        sources = list(dict.fromkeys(source for source in sources if source))
+        if not sources:
+            return False
+        sources = [source for source in sources if not self.queue_model.contains(source)]
+        if not sources:
+            self.toastRequested.emit("error", self.translate("workspace_duplicate"))
+            return False
         folder_labels: dict[str, str] = {}
         for source, folder_root in (folder_roots or {}).items():
+            if self.queue_model.contains(source):
+                continue
             self._folder_inputs[source] = folder_root
             folder_labels[source] = self._source_display_label(source)
-        existing_sources = set(self.queue_model.sources())
         added = self.queue_model.add_sources(sources, display_names=folder_labels)
         if not added:
             return False
-        self._clear_results_after_queue_change()
         self._set_status(f"Added {added} input{'s' if added != 1 else ''}")
         self.queueChanged.emit()
+        self.inputsAdded.emit(first_row)
         for source in sources:
-            if source not in existing_sources and is_web_url(source):
+            if is_web_url(source):
                 self.urlQueued.emit(source)
         return True
 
@@ -852,13 +1134,6 @@ class AppController(QObject):
         if not self._report_batch_url_parse_error(parsed):
             return False
 
-        action = lambda: self._add_batch_urls_to_queue(parsed)
-        action_description = self.translate("qml_add_urls_to_queue_action")
-        if parsed.urls and self._request_result_discard(action_description, action):
-            return False
-        return self._add_batch_urls_to_queue(parsed)
-
-    def _add_batch_urls_to_queue(self, parsed: BatchUrlParseResult) -> bool:
         if parsed.urls:
             self._add_files_to_queue(list(parsed.urls))
         message = self.translate("qml_url_import_summary")
@@ -919,35 +1194,45 @@ class AppController(QObject):
             return
         if not 0 <= row < self.queue_model.rowCount():
             return
-        if self._request_result_discard(
-            "change the queue",
-            lambda: self._remove_queued(row),
-        ):
+        source = self.queue_model.sources()[row]
+        if source in self.result_model.unsaved_sources:
+            if self._pending_result_discard is None:
+                self._pending_result_discard = lambda: self._remove_queued(source)
+                self.discardInputRequested.emit(self._source_display_label(source))
             return
-        self._remove_queued(row)
+        self._remove_queued(source)
 
-    def _remove_queued(self, row: int) -> None:
-        sources_before = self.queue_model.sources()
-        self.queue_model.remove(row)
-        for source in set(sources_before) - set(self.queue_model.sources()):
-            self._folder_inputs.pop(source, None)
-        if self.queue_model.sources() != sources_before:
-            self._clear_results_after_queue_change()
+    def _remove_queued(self, source: str) -> None:
+        sources = self.queue_model.sources()
+        if source not in sources:
+            return
+        self.queue_model.remove(sources.index(source))
+        self._folder_inputs.pop(source, None)
+        if self.result_model.row_for(source) >= 0:
+            previous = self.selectedSource
+            self.result_model.remove_sources({source})
+            if not self.hasResults:
+                self._clear_results()
+            else:
+                self._selected_result_index = self.result_model.row_for(previous)
+                self._sync_review_selection(refresh=True)
+                self.resultsChanged.emit()
         self.queueChanged.emit()
 
     @Slot()
     def clearQueue(self) -> None:
         if self._queue_change_locked():
             return
-        if self._request_result_discard("clear the queue", self._clear_queue):
+        if self._request_result_discard(self.translate("workspace_action_clear"), self._clear_queue):
             return
         self._clear_queue()
 
     def _clear_queue(self) -> None:
         self.queue_model.clear()
+        self._cleanup_clipboard()
         self._folder_inputs.clear()
         self._reset_anydoc_conversion_override()
-        self._clear_results_after_queue_change()
+        self._clear_results()
         self.queueChanged.emit()
         self._set_status("Queue cleared")
 
@@ -959,7 +1244,7 @@ class AppController(QObject):
     def backToQueue(self) -> None:
         if self._queue_change_locked():
             return
-        if self._request_result_discard("return to the queue", self._clear_results):
+        if self._request_result_discard(self.translate("workspace_action_reset"), self._clear_results):
             return
         self._clear_results()
 
@@ -967,11 +1252,8 @@ class AppController(QObject):
     def startNew(self) -> None:
         if self._queue_change_locked():
             return
-        if self._request_result_discard("start a new conversion", self._start_new):
+        if self._request_result_discard(self.translate("workspace_action_start"), self._clear_queue):
             return
-        self._start_new()
-
-    def _start_new(self) -> None:
         self._clear_queue()
 
     @Slot()
@@ -987,8 +1269,11 @@ class AppController(QObject):
         self._cleanup_pending_update_helper()
 
     def _clear_results(self) -> None:
+        self._preview_cache = None
         self.result_model.clear()
-        self._unsaved_result_sources.clear()
+        self._reported_sources.clear()
+        self.result_filter.set_filter("", False)
+        self.filterChanged.emit()
         self._selected_result_index = -1
         self._progress = 0
         self._completed_count = 0
@@ -1011,68 +1296,39 @@ class AppController(QObject):
             return
         if not self._preflight_conversion(failed_sources):
             return
-        self._retry_failed_results(failed_sources)
-
-    def _retry_failed_results(self, failed_sources: list[str]) -> None:
-        selected_item = self.result_model.item_at(self._selected_result_index)
-        selected_source = selected_item.source if selected_item else ""
-        self.queue_model.clear()
-        added = self.queue_model.add_sources(failed_sources)
-        self.result_model.remove_sources(set(failed_sources))
-        remaining_sources = [item.source for item in self.result_model.items()]
-        self._selected_result_index = (
-            remaining_sources.index(selected_source)
-            if selected_source in remaining_sources
-            else 0 if remaining_sources else -1
-        )
-        self.queueChanged.emit()
-        self.resultsChanged.emit()
-        self.selectedResultChanged.emit()
-        self.saveDefaultsChanged.emit()
+        # Keep failed rows in place until their replacements arrive. Stopping a
+        # retry leaves unattempted errors available without touching other inputs.
+        count = len(failed_sources)
         self.toastRequested.emit(
             "success",
-            f"Retrying {added} failed input{'s' if added != 1 else ''}.",
+            self.translate("workspace_retry_one" if count == 1 else "workspace_retry_many")
+            .replace("{count}", str(count)),
         )
-        self._start_conversion(preserve_results=True, preflight_validated=True)
+        self._start_conversion(sources=failed_sources)
 
     @Slot()
     def convert(self) -> None:
         if self._converting:
             return
-        sources = self.queue_model.sources()
+        sources = self.queue_model.pending_sources()
         if not sources:
-            self.toastRequested.emit("error", "Add files or a website URL first.")
+            self.toastRequested.emit("error", self.translate("workspace_nothing_pending"))
             return
+        if self._preflight_conversion(sources):
+            self._start_conversion(sources=sources)
 
-        if self._request_result_discard("start a new conversion", self._start_conversion):
-            return
-        self._start_conversion()
-
-    def _start_conversion(
-        self,
-        *,
-        preserve_results: bool = False,
-        preflight_validated: bool = False,
-    ) -> None:
-        sources = self.queue_model.sources()
-        if not sources:
-            return
-
-        if not preflight_validated and not self._preflight_conversion():
-            return
-
-        if not preserve_results:
-            self._clear_results()
+    def _start_conversion(self, *, sources: list[str]) -> None:
+        self._reported_sources.clear()
         self._cancel_requested = False
         self._completed_count = 0
         self._total_count = len(sources)
         self._active_source = ""
         self.worker = ConversionWorker(
             files=sources,
-            batch_size=self.settings.get_batch_size(),
             options=self._build_conversion_options(),
         )
         self.worker.itemStarted.connect(self._handle_item_started)
+        self.worker.pageStarted.connect(self._handle_page_started)
         self.worker.progress.connect(self._handle_progress)
         self.worker.itemFinished.connect(self._handle_item_finished)
         self.worker.finished.connect(self._handle_finished)
@@ -1081,7 +1337,7 @@ class AppController(QObject):
         self._converting = True
         self._paused = False
         self._progress = 0
-        self._set_status("Starting conversion")
+        self._set_status(self.translate("workspace_starting"))
         self.convertingChanged.emit()
         self.pausedChanged.emit()
         self.progressChanged.emit()
@@ -1093,9 +1349,15 @@ class AppController(QObject):
             return
         self._paused = not self._paused
         self.worker.is_paused = self._paused
-        self._set_status("Paused" if self._paused else "Converting")
+        self._set_status(self.translate("workspace_paused" if self._paused else "qml_converting"))
         self.pausedChanged.emit()
         self.conversionActivityChanged.emit()
+
+    @Property(bool, notify=convertingChanged)
+    def canInterruptReader(self) -> bool:
+        options = getattr(self.worker, "options", None)
+        return bool(options and options.ocr_enabled
+                    and options.normalized_ocr_provider in LOCAL_PROVIDERS)
 
     @Slot()
     def cancel(self) -> None:
@@ -1103,18 +1365,92 @@ class AppController(QObject):
             return
         self._cancel_requested = True
         self.worker.is_cancelled = True
+        if self.canInterruptReader and isinstance(self.worker, QThread):
+            self.worker.requestInterruption()
         self.worker.is_paused = False
         if self._paused:
             self._paused = False
             self.pausedChanged.emit()
-        self._set_status("Cancelling")
+        self._set_status(self.translate("workspace_cancelling"))
 
     @Slot(int)
     def selectResult(self, row: int) -> None:
-        if self.result_model.item_at(row) is None:
+        if row == self._selected_result_index or self.result_model.item_at(row) is None:
             return
         self._selected_result_index = row
         self.selectedResultChanged.emit()
+
+    @Slot(int)
+    def selectVisibleResult(self, row: int) -> None:
+        self.selectResult(self.result_filter.source_row(row))
+
+    def _sync_review_selection(self, *, refresh: bool = False) -> None:
+        row = self._selected_result_index
+        if self.failedOnly and not self.hasFailedResults:
+            self.result_filter.set_filter(self.resultQuery, False)
+            self.filterChanged.emit()
+        if self.result_filter.visible_row(row) < 0:
+            row = self.result_filter.source_row(0)
+        if row != self._selected_result_index or refresh:
+            self._selected_result_index = row
+            self.selectedResultChanged.emit()
+
+    @Slot(str)
+    def setResultQuery(self, query: str) -> None:
+        if query != self.resultQuery:
+            self.result_filter.set_filter(query, self.failedOnly)
+            self._sync_review_selection()
+            self.filterChanged.emit()
+
+    @Slot(bool)
+    def setFailedOnly(self, failed_only: bool) -> None:
+        if failed_only != self.failedOnly:
+            self.result_filter.set_filter(self.resultQuery, failed_only)
+            self._sync_review_selection()
+            self.filterChanged.emit()
+
+    @Slot(int, bool)
+    def setResultIncluded(self, row: int, included: bool) -> None:
+        self.result_model.set_included(row, included)
+
+    @Slot(bool)
+    def includeAllResults(self, include: bool) -> None:
+        self.result_model.include_sources(None if include else set())
+
+    @Slot()
+    def includeUnsaved(self) -> None:
+        if self.hasUnsavedSuccessfulResults:
+            self.result_model.include_sources(self.result_model.unsaved_sources)
+
+    @Slot()
+    def includeOnlyMatches(self) -> None:
+        if not self.hasSuccessfulMatches:
+            return
+        visible = self.result_filter
+        sources = {
+            visible.index(row, 0).data(ResultModel.SourceRole)
+            for row in range(visible.rowCount())
+        }
+        self.result_model.include_sources(sources)
+
+    @Slot(str, str, result=bool)
+    @Slot(str, str, str, result=bool)
+    def applyMarkdownEdit(self, source: str, markdown: str, expected: str | None = None) -> bool:
+        # A search can move the selection while the editor is open. Only apply
+        # a draft to the same source and version that the user started with.
+        row = self.result_model.row_for(source)
+        item = self.result_model.item_at(row)
+        if (
+            not item or item.failed
+            or (expected is None and source != self.selectedSource)
+            or (expected is not None and expected != item.outcome.markdown)
+        ):
+            self.toastRequested.emit("error", self.translate("workspace_edit_changed"))
+            return False
+        if self.result_model.edit_markdown(row, markdown):
+            self._sync_review_selection(refresh=row == self.selectedResultIndex)
+            self.resultsChanged.emit()
+        return True
 
     @Slot(str)
     def setPreviewMode(self, mode: str) -> None:
@@ -1126,21 +1462,22 @@ class AppController(QObject):
 
     @Slot()
     def copySelectedMarkdown(self) -> None:
-        self._copy_selected_markdown(include_images=True)
+        self._copy_markdown(self.result_model.item_at(self.selectedResultIndex), include_images=True)
 
     @Slot()
     def copySelectedMarkdownText(self) -> None:
-        self._copy_selected_markdown(include_images=False)
+        self._copy_markdown(self.result_model.item_at(self.selectedResultIndex), include_images=False)
 
-    def _copy_selected_markdown(self, *, include_images: bool) -> None:
-        item = self.result_model.item_at(self._selected_result_index)
-        text = item.outcome.markdown.strip() if item else ""
-        if not text:
-            self.toastRequested.emit("error", "No Markdown selected.")
+    def _copy_markdown(self, item: ResultItem | None, *, include_images: bool) -> None:
+        if not item or not item.outcome.markdown.strip():
+            self.toastRequested.emit("error", self.translate("workspace_empty_markdown"))
             return
+        text = item.outcome.markdown
+        # Indentation can be a code block and trailing spaces can be a hard break.
+        # Copy the same Markdown as the selection and file exporters.
         if item.failed:
             QGuiApplication.clipboard().setText(text)
-            self.toastRequested.emit("success", "Copied Markdown to clipboard.")
+            self.toastRequested.emit("success", self.translate("workspace_copied_details"))
             return
         has_local_images = markdown_has_local_image_assets(
             text,
@@ -1150,175 +1487,265 @@ class AppController(QObject):
             if include_images:
                 copied_text = prepare_markdown_for_clipboard(text, item.outcome.assets)
                 message = (
-                    "Copied Markdown with embedded images."
+                    self.translate("workspace_copied_images")
                     if has_local_images
-                    else "Copied Markdown to clipboard."
+                    else self.translate("workspace_copied_one")
                 )
             else:
                 copied_text = prepare_markdown_text_for_clipboard(
                     text,
                     item.outcome.assets,
                 )
-                message = "Copied Markdown text for chats."
+                message = self.translate("workspace_copied_text")
         except (OSError, ValueError) as exc:
-            self.toastRequested.emit("error", f"Could not copy Markdown: {exc}")
+            self.toastRequested.emit("error", self.translate("workspace_copy_failed").format(error=exc))
             return
 
         QGuiApplication.clipboard().setText(copied_text)
         self.toastRequested.emit("success", message)
 
+    @Slot(result=bool)
+    def selectionHasImages(self) -> bool:
+        return any(
+            markdown_has_local_image_assets(item.outcome.markdown, item.export_assets)
+            for item in self.result_model.included_items()
+        )
+
+    @staticmethod
+    def _export_documents(items: list[ResultItem]) -> list[MarkdownSaveInput]:
+        # Keep headings useful outside the app without including local absolute
+        # paths. Number repeated labels in the original document order.
+        used: set[str] = set()
+        documents = []
+        for item in items:
+            label = " ".join(item.name.splitlines())
+            unique = label
+            number = 2
+            while unique in used:
+                unique = f"{label} ({number})"
+                number += 1
+            used.add(unique)
+            documents.append(MarkdownSaveInput(
+                source=unique,
+                markdown=item.outcome.markdown,
+                assets=item.export_assets,
+            ))
+        return documents
+
+    @Slot(result="QStringList")
+    def exportSources(self) -> list[str]:
+        """Snapshot the checked inputs before opening a modal export dialog."""
+        return [item.source for item in self.result_model.included_items()]
+
+    @Slot(bool)
+    @Slot(bool, "QStringList")
+    def copyIncludedMarkdown(self, include_images: bool, sources: list[str] | None = None) -> None:
+        items = self._items_for_export(sources)
+        if not items:
+            return
+        if len(items) == 1:
+            self._copy_markdown(items[0], include_images=include_images)
+            return
+        prepare = (
+            prepare_markdown_for_clipboard
+            if include_images else prepare_markdown_text_for_clipboard
+        )
+        parts = []
+        try:
+            for document in self._export_documents(items):
+                text = prepare(document.markdown, document.assets)
+                parts.append(f"## {document.source}\n\n{text}")
+        except (OSError, ValueError) as exc:
+            self.toastRequested.emit("error", self.translate("workspace_copy_failed").format(error=exc))
+            return
+        # Replace the clipboard only after all referenced images have loaded.
+        text = "\n\n".join(parts)
+        QGuiApplication.clipboard().setText(text)
+        self.toastRequested.emit(
+            "success",
+            self.translate("workspace_copied").replace("{count}", str(len(items))),
+        )
+
+    def _items_for_export(self, sources: list[str] | None = None) -> list[ResultItem]:
+        if sources is None:
+            items = self.result_model.included_items()
+        else:
+            # Later completions can join the live selection while a picker is open.
+            requested = set(sources)
+            items = [
+                item for item in self.result_model.items()
+                if item.source in requested and not item.failed
+            ]
+        if not self.hasResults:
+            self.notifyNoOutputToSave()
+        elif not self.hasSuccessfulResults:
+            self.notifyNoSuccessfulOutputToSave()
+        elif not items:
+            self.toastRequested.emit("error", self.translate("workspace_select_first"))
+        return items
+
     @Slot()
     def notifyNoOutputToSave(self) -> None:
-        self.toastRequested.emit("error", "No output to save.")
+        self.toastRequested.emit("error", self.translate("workspace_no_output"))
 
     @Slot()
     def notifyNoSuccessfulOutputToSave(self) -> None:
-        self.toastRequested.emit("error", "No successful output to save.")
+        self.toastRequested.emit("error", self.translate("workspace_no_success"))
 
     @Slot("QVariant")
-    def saveCombinedOutput(self, file_url: Any) -> None:
+    @Slot("QVariant", "QStringList")
+    def saveCombinedOutput(self, file_url: Any, sources: list[str] | None = None) -> None:
         output_path = self._path_from_url(file_url)
         if not output_path:
             return
         if not output_path.lower().endswith(".md"):
             output_path = f"{output_path}.md"
 
-        all_items = self.result_model.items()
-        if not all_items:
-            self.toastRequested.emit("error", "No output to save.")
-            return
-        items = self._successful_result_items(all_items)
+        items = self._items_for_export(sources)
         if not items:
-            self.notifyNoSuccessfulOutputToSave()
             return
 
-        documents = [
-            MarkdownSaveInput(
-                source=item.source,
-                markdown=item.outcome.markdown,
-                assets=item.outcome.assets,
-            )
-            for item in items
-        ]
         try:
-            prepared_output = prepare_combined_markdown_for_save_transaction(
-                documents,
-                output_path,
-                source_heading_template="## {source}",
-            )
+            destination = Path(os.path.realpath(output_path))
+            destination.parent.mkdir(exist_ok=True, parents=True)
+            rules = OutputNameRules.for_folder(destination.parent)
+            key = rules.key(destination)
+            inputs = self._input_paths(rules)
+            if key in inputs or self._aliases_existing_input(destination):
+                self.toastRequested.emit("error", self.translate("workspace_protect_input"))
+                return
+            if len(items) == 1:
+                item = items[0]
+                prepared_output = prepare_markdown_for_separate_save_transaction(
+                    item.outcome.markdown, item.export_assets, output_path,
+                )
+            else:
+                prepared_output = prepare_combined_markdown_for_save_transaction(
+                    self._export_documents(items),
+                    output_path,
+                    source_heading_template="## {source}\n",
+                )
             self._save_prepared_markdown(output_path, prepared_output)
+            self._record_exports({key: {item.source for item in items}})
             self.settings.set_recent_outputs(
                 self.file_manager.update_recent_list(
                     output_path,
                     self.settings.get_recent_outputs(),
                 )
             )
-            self._mark_results_saved({item.source for item in items})
-            self.toastRequested.emit("success", f"Saved {Path(output_path).name}.")
+            self.toastRequested.emit(
+                "success", self.translate("workspace_save_output").format(name=Path(output_path).name)
+            )
         except Exception as exc:
             AppLogger.error(f"Failed saving combined output: {exc}")
-            self.toastRequested.emit("error", f"Save failed: {exc}")
+            self.toastRequested.emit("error", self.translate("workspace_save_failed").format(error=exc))
 
     @Slot("QVariant")
-    def saveSeparateOutputs(self, folder_url: Any) -> None:
+    @Slot("QVariant", "QStringList")
+    def saveSeparateOutputs(self, folder_url: Any, sources: list[str] | None = None) -> None:
         fallback_dir = self._path_from_url(folder_url)
-        all_items = self.result_model.items()
-        if not all_items:
-            self.toastRequested.emit("error", "No output to save.")
-            return
-        items = self._successful_result_items(all_items)
+        items = self._items_for_export(sources)
         if not items:
-            self.notifyNoSuccessfulOutputToSave()
             return
 
         if not fallback_dir and not self._can_save_separate_without_dialog(items):
-            self.toastRequested.emit("error", "Choose an output folder before saving.")
+            self.toastRequested.emit("error", self.translate("workspace_choose_output"))
             return
 
         self._write_separate_results(items, fallback_dir, use_source_folder=True)
 
     @Slot("QVariant")
-    def saveAllResultsToFolder(self, folder_url: Any) -> None:
-        """Save every successful result as its own file inside one chosen folder.
+    @Slot("QVariant", "QStringList")
+    def saveAllResultsToFolder(self, folder_url: Any, sources: list[str] | None = None) -> None:
+        """Save each checked result as a separate file inside one chosen folder.
 
         Unlike the source-folder save mode, this keeps a whole folder conversion
         together in a single destination, names each file after its source, and
         resolves repeated filenames within the batch.
         """
         output_dir = self._path_from_url(folder_url)
-        all_items = self.result_model.items()
-        if not all_items:
-            self.toastRequested.emit("error", "No output to save.")
-            return
-        items = self._successful_result_items(all_items)
+        items = self._items_for_export(sources)
         if not items:
-            self.notifyNoSuccessfulOutputToSave()
             return
         if not output_dir:
-            self.toastRequested.emit("error", "Choose a folder for the saved files.")
+            self.toastRequested.emit("error", self.translate("workspace_choose_folder"))
             return
 
         self._write_separate_results(items, output_dir, use_source_folder=False)
 
     def _write_separate_results(
         self,
-        items: list[Any],
+        items: list[ResultItem],
         fallback_dir: str,
         *,
         use_source_folder: bool,
     ) -> None:
-        saved_paths: list[str] = []
-        failed_paths: list[str] = []
-        saved_sources: set[str] = set()
+        first_error = ""
+        saved_outputs: dict[str, set[str]] = {}
         # Names are reserved per destination folder so two inputs in the same
         # folder never overwrite each other, while identical names in different
         # source folders keep their plain name.
         reserved_names_by_dir: dict[str, set[str]] = {}
+        folder_rules: dict[str, OutputNameRules] = {}
+        inputs_by_rules: dict[OutputNameRules, set[str]] = {}
 
         for item in items:
-            output_dir = (
-                self._separate_output_dir(fallback_dir, item.source)
-                if use_source_folder
-                else fallback_dir
-            )
-            if not output_dir:
-                AppLogger.error(f"No output folder available for {item.source}")
-                continue
-            Path(output_dir).mkdir(parents=True, exist_ok=True)
-            reserved_names = reserved_names_by_dir.setdefault(output_dir, set())
-            output_path = self._unique_output_path(
-                output_dir,
-                item.source,
-                reserved_names=reserved_names,
-            )
-            reserved_names.add(Path(output_path).name.lower())
+            output_path = item.source
             try:
+                output_dir = (
+                    self._separate_output_dir(fallback_dir, item.source)
+                    if use_source_folder
+                    else fallback_dir
+                )
+                if not output_dir:
+                    raise OSError("No output folder available")
+                if output_dir not in folder_rules:
+                    folder = Path(output_dir)
+                    folder.mkdir(parents=True, exist_ok=True)
+                    folder_rules[output_dir] = OutputNameRules.for_folder(folder)
+                rules = folder_rules[output_dir]
+                if rules not in inputs_by_rules:
+                    inputs_by_rules[rules] = self._input_paths(rules)
+                reserved_names = reserved_names_by_dir.setdefault(output_dir, set())
+                output_path = self._unique_output_path(
+                    output_dir,
+                    item.source,
+                    reserved_names=reserved_names,
+                    input_paths=inputs_by_rules[rules],
+                    rules=rules,
+                )
+                reserved_names.add(Path(output_path).name.lower())
+                key = rules.key(output_path)
                 prepared_output = prepare_markdown_for_separate_save_transaction(
                     item.outcome.markdown,
-                    item.outcome.assets,
+                    item.export_assets,
                     output_path,
                 )
                 self._save_prepared_markdown(output_path, prepared_output)
-                saved_paths.append(output_path)
-                saved_sources.add(item.source)
+                saved_outputs[key] = {item.source}
             except Exception as exc:
                 AppLogger.error(f"Failed saving {output_path}: {exc}")
-                failed_paths.append(output_path)
+                if not first_error:
+                    first_error = self.translate("workspace_save_item_error").format(
+                        name=item.name, error=exc,
+                    )
 
-        if saved_paths and failed_paths:
-            self._mark_results_saved(saved_sources)
-            saved_label = "file" if len(saved_paths) == 1 else "files"
-            failed_label = "file" if len(failed_paths) == 1 else "files"
-            self.toastRequested.emit(
-                "error",
-                f"Saved {len(saved_paths)} {saved_label}; "
-                f"{len(failed_paths)} {failed_label} failed to save.",
-            )
-        elif saved_paths:
-            self._mark_results_saved(saved_sources)
-            self.toastRequested.emit("success", f"Saved {len(saved_paths)} files.")
+        count = len(saved_outputs)
+        if saved_outputs:
+            self._record_exports(saved_outputs)
+        if first_error:
+            if len(items) > 1:
+                summary = self.translate("workspace_save_incomplete").format(
+                    saved=count, total=len(items)
+                )
+                first_error = f"{summary}\n{first_error}"
+            self.toastRequested.emit("error", first_error)
         else:
-            self.toastRequested.emit("error", "No files were saved.")
+            self.toastRequested.emit(
+                "success",
+                self.translate("workspace_saved_one" if count == 1 else "workspace_saved_many")
+                .format(count=count),
+            )
 
     @Slot("QVariant")
     def setOutputFolderFromUrl(self, folder_url: Any) -> None:
@@ -1348,6 +1775,8 @@ class AppController(QObject):
             return
         self.settings.set_current_language(language)
         self.settingsChanged.emit()
+        if self.hasResults:
+            self.selectedResultChanged.emit()
 
     @Slot(bool)
     def setSaveCombined(self, enabled: bool) -> None:
@@ -1391,6 +1820,7 @@ class AppController(QObject):
     @Slot(bool)
     def setAnydocForConversion(self, enabled: bool) -> None:
         self._anydoc_override = bool(enabled)
+        self.settingsChanged.emit()
         self.conversionActivityChanged.emit()
 
     @Slot(bool)
@@ -1409,7 +1839,7 @@ class AppController(QObject):
         ocr_provider = self.settings.get_ocr_provider()
         fallback_provider = self.settings.get_ocr_fallback_provider()
         if (
-            ocr_provider == OCR_PROVIDER_AZURE_TESSERACT
+            ocr_provider in (*LOCAL_PROVIDERS, OCR_PROVIDER_AZURE_TESSERACT)
             or fallback_provider == ocr_provider
         ):
             self.settings.set_ocr_fallback_provider(OCR_PROVIDER_NONE)
@@ -1496,7 +1926,7 @@ class AppController(QObject):
 
     @Slot(str)
     def setTesseractPath(self, value: str) -> None:
-        self.settings.set_tesseract_path(value)
+        self.settings.set_tesseract_path(QDir.toNativeSeparators(self._path_from_url(value)))
         self.settingsChanged.emit()
         self.diagnosticsChanged.emit()
 
@@ -1538,12 +1968,12 @@ class AppController(QObject):
     @Slot()
     def validateOcrSetup(self) -> None:
         result = validate_ocr_setup(self._build_ocr_validation_options())
-        self.toastRequested.emit("success" if result.ok else "error", result.message)
+        self.ocrCheckFinished.emit("success" if result.ok else "error", result.message)
 
     @Slot()
     def testOcrConnection(self) -> None:
         if self._ocr_connection_test_running:
-            self.toastRequested.emit("success", "OCR connection test already running.")
+            self.ocrCheckFinished.emit("success", "OCR connection test already running.")
             return
 
         tester = self._create_ocr_connection_tester(
@@ -1686,7 +2116,7 @@ class AppController(QObject):
         if (
             self._preferred_release_asset.get("installMode") == "zip"
             and self._request_result_discard(
-                "install the update and close the application",
+                self.translate("workspace_action_update"),
                 lambda: self._discard_results_and_continue(
                     self._start_preferred_update_install
                 ),
@@ -1783,7 +2213,7 @@ class AppController(QObject):
             )
             return
         if self._request_result_discard(
-            "restart the application",
+            self.translate("workspace_action_restart"),
             lambda: self._discard_results_and_continue(self._restart_app),
         ):
             return
@@ -1871,14 +2301,20 @@ class AppController(QObject):
         self._shutdown(wait_forever=True)
 
     def _shutdown(self, *, wait_forever: bool) -> bool:
+        self.reader.cancel()
+        if self.reader.job and not self._wait_for_thread(self.reader.job, 1500, wait_forever):
+            self.toastRequested.emit("error", self.translate("reader_busy"))
+            return False
         if self.worker and self.worker.isRunning():
             self._cancel_requested = True
             self.worker.is_cancelled = True
+            if isinstance(self.worker, QThread):
+                self.worker.requestInterruption()
             self.worker.is_paused = False
             if self._paused:
                 self._paused = False
                 self.pausedChanged.emit()
-            self._set_status("Cancelling")
+            self._set_status(self.translate("workspace_cancelling"))
             if not self._wait_for_thread(self.worker, 1500, wait_forever):
                 self.toastRequested.emit(
                     "error",
@@ -1921,6 +2357,8 @@ class AppController(QObject):
                     "Source update is still running. Close after it finishes.",
                 )
                 return False
+        self._cleanup_clipboard()
+        self.reader.end()
         self._cleanup_temp_assets()
         return True
 
@@ -1965,10 +2403,16 @@ class AppController(QObject):
         return OcrConnectionTester(options, self)
 
     def _on_ocr_connection_succeeded(self, message: str) -> None:
-        self.toastRequested.emit("success", message)
+        self._show_ocr_check_result("success", message)
 
     def _on_ocr_connection_failed(self, message: str) -> None:
-        self.toastRequested.emit("error", message)
+        self._show_ocr_check_result("error", message)
+
+    def _show_ocr_check_result(self, kind: str, message: str) -> None:
+        # A check for a previous endpoint must not endorse the current one.
+        tester = self._ocr_connection_tester
+        if tester and tester.options == self._build_ocr_validation_options():
+            self.ocrCheckFinished.emit(kind, message)
 
     def _clear_ocr_connection_tester(self, tester: OcrConnectionTester) -> None:
         if self._ocr_connection_tester is not tester:
@@ -2006,7 +2450,7 @@ class AppController(QObject):
         self.sourceUpdateChanged.emit()
         self.diagnosticsChanged.emit()
         if self._request_result_discard(
-            "close the application and install the update",
+            self.translate("workspace_action_install"),
             self._discard_results_and_continue_prepared_update,
         ):
             return
@@ -2075,7 +2519,7 @@ class AppController(QObject):
 
     def _build_diagnostic_readiness_items(self) -> list[dict[str, str]]:
         ocr_result = validate_ocr_setup(self._build_ocr_validation_options())
-        if not self.settings.get_ocr_enabled():
+        if self.readerChoice == OCR_PROVIDER_NONE:
             ocr_status = "Off"
             ocr_severity = "muted"
         elif ocr_result.ok:
@@ -2182,6 +2626,8 @@ class AppController(QObject):
 
     def _build_ocr_setup_actions(self) -> list[dict[str, str]]:
         provider = self.settings.get_ocr_provider()
+        if provider in LOCAL_PROVIDERS:
+            return []
         if provider == OCR_PROVIDER_GLMOCR:
             return [
                 {
@@ -2316,24 +2762,7 @@ class AppController(QObject):
         return f"{amount:.1f} {units[unit_index]}"
 
     def _build_ocr_validation_options(self) -> ConversionOptions:
-        return ConversionOptions(
-            ocr_enabled=self.settings.get_ocr_enabled(),
-            ocr_provider=self.settings.get_ocr_provider(),
-            ocr_fallback_enabled=self.settings.get_ocr_fallback_enabled(),
-            ocr_fallback_provider=self.settings.get_ocr_fallback_provider(),
-            docintel_endpoint=self.settings.get_docintel_endpoint(),
-            ocr_languages=self.settings.get_ocr_languages(),
-            tesseract_path=self.settings.get_tesseract_path(),
-            glmocr_mode=self.settings.get_glmocr_mode(),
-            glmocr_ollama_host=self.settings.get_glmocr_ollama_host(),
-            glmocr_ollama_port=self.settings.get_glmocr_ollama_port(),
-            glmocr_ollama_model=self.settings.get_glmocr_ollama_model(),
-            glmocr_sdk_server_url=self.settings.get_glmocr_sdk_server_url(),
-            http_ocr_endpoint=self.settings.get_http_ocr_endpoint(),
-            http_ocr_model=self.settings.get_http_ocr_model(),
-            http_ocr_api_key_env=self.settings.get_http_ocr_api_key_env(),
-            http_ocr_timeout_seconds=self.settings.get_http_ocr_timeout_seconds(),
-        )
+        return self._build_conversion_options(create_asset_root=False)
 
     def _on_source_update_progress(self, status: str, progress: int) -> None:
         self._source_update_status = status
@@ -2462,21 +2891,20 @@ class AppController(QObject):
             self._temp_asset_roots.add(self._temp_asset_root)
             artifacts_dir = self._temp_asset_root
 
+        automatic = self.quickVision
         return ConversionOptions(
-            ocr_enabled=self.settings.get_ocr_enabled(),
-            fast_pdf_conversion=self.settings.get_fast_pdf_conversion(),
-            anydoc_conversion=(
-                self._anydoc_override
-                if self._anydoc_override is not None
-                else self.settings.get_anydoc_enabled()
-            ),
+            ocr_enabled=automatic or self.ocrEnabled,
+            scans_only=automatic,
+            fast_pdf_conversion=self.fastPdfConversion,
+            anydoc_conversion=self.anydocForConversion,
             preserve_pdf_images=preserve_pdf_images,
             preserve_docx_images=preserve_docx_images,
-            ocr_provider=self.settings.get_ocr_provider(),
+            ocr_provider=readers.VISION if automatic else self.ocrProvider,
             ocr_fallback_enabled=self.settings.get_ocr_fallback_enabled(),
             ocr_fallback_provider=self.settings.get_ocr_fallback_provider(),
             docintel_endpoint=self.settings.get_docintel_endpoint(),
-            ocr_languages=self.settings.get_ocr_languages(),
+            ocr_languages=self.ocrLanguages,
+            use_app_tessdata=self.useAppTessdata,
             tesseract_path=self.settings.get_tesseract_path(),
             pdf_artifacts_dir=artifacts_dir,
             docx_artifacts_dir=artifacts_dir,
@@ -2495,26 +2923,30 @@ class AppController(QObject):
         if self._anydoc_override is None:
             return
         self._anydoc_override = None
+        self.settingsChanged.emit()
         self.conversionActivityChanged.emit()
 
     def _handle_item_started(self, current_source: str) -> None:
         self._active_source = current_source
-        self._set_status(f"Converting {Path(current_source).name or current_source}")
+        self._set_status(f"{self.translate('qml_converting')} {Path(current_source).name or current_source}")
         self.conversionActivityChanged.emit()
 
-    def _handle_progress(self, progress: int, current_source: str) -> None:
+    @Slot(int, int)
+    def _handle_page_started(self, page: int, count: int) -> None:
+        if self._cancel_requested or self._paused or not self._active_source:
+            return
+        label = self.translate("reader_page").replace("{n}", str(page)).replace("{count}", str(count))
+        self._set_status(f"{Path(self._active_source).name} · {label}")
+
+    def _handle_progress(self, progress: int, _source: str) -> None:
+        # The worker emits progress after itemFinished, including when paused
+        # between files. Only itemStarted can identify a new active input.
         self._progress = progress
-        if current_source != self._active_source:
-            self._active_source = current_source
-            self._set_status(f"Converting {Path(current_source).name or current_source}")
         self.progressChanged.emit()
         self.conversionActivityChanged.emit()
 
-    def _handle_item_finished(
-        self,
-        source: str,
-        outcome: ConversionOutcome,
-        failed: bool,
+    def _record_outcome(
+        self, source: str, outcome: ConversionOutcome, failed: bool,
     ) -> None:
         self.result_model.add_result(
             source,
@@ -2522,36 +2954,36 @@ class AppController(QObject):
             failed=failed,
             display_name=self._source_display_label(source),
         )
+
+    def _handle_item_finished(
+        self,
+        source: str,
+        outcome: ConversionOutcome,
+        failed: bool,
+    ) -> None:
+        self._reported_sources.add(source)
+        self._record_outcome(source, outcome, failed)
         self._completed_count += 1
         if self._total_count:
             self._completed_count = min(self._total_count, self._completed_count)
-        self._active_source = source
-        if not failed:
-            self._unsaved_result_sources.add(source)
-        if self._selected_result_index < 0:
-            self._selected_result_index = 0
+        self._active_source = ""
+        self._sync_review_selection(refresh=source == self.selectedSource)
         self.resultsChanged.emit()
-        self.selectedResultChanged.emit()
-        self.saveDefaultsChanged.emit()
         self.conversionActivityChanged.emit()
 
     def _handle_finished(self, results: dict) -> None:
         worker = self.worker
         was_cancelled = self._cancel_requested or bool(worker and worker.is_cancelled)
         failed = set(worker.failed_files) if worker else set()
-        completed_sources = {item.source for item in self.result_model.items()}
+        # The final snapshot repeats streamed rows. Replaying them would discard
+        # edits, re-dirty saved outputs and re-render the active document.
+        refresh = False
         for source, outcome in results.items():
-            item_failed = source in failed
-            self.result_model.add_result(
-                source,
-                outcome,
-                failed=item_failed,
-                display_name=self._source_display_label(source),
-            )
-            if not item_failed and source not in completed_sources:
-                self._unsaved_result_sources.add(source)
-        if self._selected_result_index < 0:
-            self._selected_result_index = 0 if results else -1
+            if source not in self._reported_sources:
+                refresh |= source == self.selectedSource
+                self._record_outcome(source, outcome, source in failed)
+        self._reported_sources.clear()
+        self._sync_review_selection(refresh=refresh)
         self._converting = False
         self._paused = False
         self._completed_count = (
@@ -2580,24 +3012,21 @@ class AppController(QObject):
         self.worker = None
         self._cancel_requested = False
         self.resultsChanged.emit()
-        self.selectedResultChanged.emit()
         self.convertingChanged.emit()
         self.pausedChanged.emit()
         self.progressChanged.emit()
         self.conversionActivityChanged.emit()
-        self.saveDefaultsChanged.emit()
         if was_cancelled:
-            self.toastRequested.emit("success", "Conversion cancelled.")
+            self.toastRequested.emit("success", self.translate("workspace_cancelled"))
         elif failed:
             failed_count = len(failed)
             self.toastRequested.emit(
                 "error",
-                "1 conversion failed."
-                if failed_count == 1
-                else f"{failed_count} conversions failed.",
+                self.translate("workspace_one_failed" if failed_count == 1 else "workspace_conversions_failed")
+                .replace("{count}", str(failed_count)),
             )
         else:
-            self.toastRequested.emit("success", "Conversion complete.")
+            self.toastRequested.emit("success", self.translate("workspace_complete"))
 
     def _set_status(self, value: str) -> None:
         if value == self._status:
@@ -2614,15 +3043,6 @@ class AppController(QObject):
         )
         return True
 
-    def _clear_results_after_queue_change(self) -> None:
-        if self.result_model.rowCount() == 0:
-            return
-        self._clear_results()
-
-    def _has_new_queue_sources(self, sources: list[str]) -> bool:
-        existing = set(self.queue_model.sources())
-        return any(source not in existing for source in sources)
-
     def _request_result_discard(
         self,
         action_description: str,
@@ -2638,7 +3058,7 @@ class AppController(QObject):
     @Slot(result=bool)
     def requestShutdown(self) -> bool:
         if self._request_result_discard(
-            "close the application",
+            self.translate("workspace_action_close"),
             self._discard_results_and_close,
         ):
             return False
@@ -2651,6 +3071,9 @@ class AppController(QObject):
         self.closeApproved.emit()
 
     def _preflight_conversion(self, sources: list[str] | None = None) -> bool:
+        if self.reader.busy:
+            self.toastRequested.emit("error", self.translate("reader_wait"))
+            return False
         preflight_options = self._build_conversion_options(create_asset_root=False)
         if (
             not preflight_options.ocr_enabled
@@ -2673,10 +3096,9 @@ class AppController(QObject):
             )
         )
 
-    def _mark_results_saved(self, sources: set[str]) -> None:
-        if not self._unsaved_result_sources.intersection(sources):
+    def _record_exports(self, outputs: dict[str, set[str]]) -> None:
+        if not self.result_model.record_exports(outputs):
             return
-        self._unsaved_result_sources.difference_update(sources)
         if not self.hasUnsavedSuccessfulResults:
             self._pending_result_discard = None
         self.resultsChanged.emit()
@@ -2738,38 +3160,67 @@ class AppController(QObject):
             return QUrl(text).toLocalFile()
         return text
 
+    def _input_paths(self, rules: OutputNameRules) -> set[str]:
+        # A missing input may be retried later. Creating an output in its place
+        # would silently turn that retry into a conversion of the wrong document.
+        return {
+            rules.key(source)
+            for source in self.queue_model.sources()
+            if not is_web_url(source)
+        }
+
+    def _aliases_existing_input(self, destination: Path) -> bool:
+        """Real paths alone do not catch hard links."""
+        if not destination.exists():
+            return False
+        for source in self.queue_model.sources():
+            if is_web_url(source):
+                continue
+            try:
+                if destination.samefile(source):
+                    return True
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        return False
+
     def _unique_output_path(
         self,
         output_dir: str,
         source: str,
         reserved_names: set[str] | None = None,
+        input_paths: set[str] | None = None,
+        rules: OutputNameRules = OutputNameRules(),
     ) -> str:
         output_ext = self.settings.get_default_output_format()
         stem = relocated_output_stem(source, self._folder_inputs.get(source, ""))
         reserved = reserved_names or set()
         path = Path(output_dir) / f"{stem}{output_ext}"
         counter = 1
-        while path.exists() or path.name.lower() in reserved:
+        while (
+            path.name.lower() in reserved
+            or path.exists()
+            or path.is_symlink()
+            or (input_paths and rules.key(path) in input_paths)
+        ):
             path = Path(output_dir) / f"{stem}_{counter}{output_ext}"
             counter += 1
         return str(path)
 
     def _separate_output_dir(self, fallback_dir: str, source: str) -> str:
+        if self._clipboard_dir and Path(source).parent == Path(self._clipboard_dir.name).resolve():
+            return fallback_dir
         if self.settings.get_save_to_source_folder():
             source_dir = source_output_dir(source)
             if source_dir and self._is_writable_output_dir(source_dir):
                 return source_dir
         return fallback_dir
 
-    def _can_save_separate_without_dialog(self, items: list[Any] | None = None) -> bool:
+    def _can_save_separate_without_dialog(self, items: list[ResultItem] | None = None) -> bool:
         if not self.settings.get_save_to_source_folder():
             return False
 
-        items = (
-            self._successful_result_items()
-            if items is None
-            else self._successful_result_items(items)
-        )
+        if items is None:
+            items = self.result_model.included_items()
         if not items:
             return False
 
@@ -2780,18 +3231,13 @@ class AppController(QObject):
         if output_dir:
             return output_dir
 
-        items = self._successful_result_items()
+        items = self.result_model.included_items()
         if not items:
             return ""
         return self._separate_output_dir("", items[0].source)
 
-    def _successful_result_items(self, items: list[Any] | None = None) -> list[Any]:
-        result_items = self.result_model.items() if items is None else items
-        return [item for item in result_items if not item.failed]
-
-    def _failed_result_items(self, items: list[Any] | None = None) -> list[Any]:
-        result_items = self.result_model.items() if items is None else items
-        return [item for item in result_items if item.failed]
+    def _failed_result_items(self) -> list[ResultItem]:
+        return [item for item in self.result_model.items() if item.failed]
 
     @staticmethod
     def _folder_url(folder: str) -> str:
@@ -2823,8 +3269,8 @@ class AppController(QObject):
     def _preview_css(self) -> str:
         if self.darkMode:
             return (
-                "body{background:#2b313c;color:#eceff4;font-family:Segoe UI,Arial,sans-serif;"
-                "font-size:14px;line-height:1.68;margin:0;} "
+                "body{background:#2b313c;color:#eceff4;"
+                "font-size:15px;line-height:1.4;margin:0;} "
                 "h1{font-size:18px;line-height:1.28;margin:0 0 14px;font-weight:700;color:#f4f7fb;} "
                 "h2{font-size:15px;line-height:1.36;margin:18px 0 8px;font-weight:700;color:#eceff4;} "
                 "h3{font-size:14px;margin:18px 0 8px;color:#eceff4;} p{margin:0 0 14px;} "
@@ -2839,8 +3285,8 @@ class AppController(QObject):
                 "border-radius:6px;color:#d8dee9;} ul,ol{margin:0 0 14px 22px;} hr{border:0;border-top:1px solid #4c566a;}"
             )
         return (
-            "body{background:#fffef7;color:#073642;font-family:Segoe UI,Arial,sans-serif;"
-            "font-size:14px;line-height:1.68;margin:0;} "
+            "body{background:#fffef7;color:#073642;"
+            "font-size:15px;line-height:1.4;margin:0;} "
             "h1{font-size:18px;line-height:1.28;margin:0 0 14px;font-weight:700;color:#073642;} "
             "h2{font-size:15px;line-height:1.36;margin:18px 0 8px;font-weight:700;color:#073642;} "
             "h3{font-size:14px;margin:18px 0 8px;color:#073642;} p{margin:0 0 14px;} "
@@ -2874,6 +3320,8 @@ class AppController(QObject):
     def _preview_heading_to_paragraph(match: re.Match[str]) -> str:
         level, style, span_style = match.groups()
         margin = _PREVIEW_HEADING_MARGINS[level]
+        if level != "1":
+            style = style.replace("margin-top:0px;", "margin-top:16px;")
         style = style.replace("margin-bottom:0px;", f"margin-bottom:{margin};")
         return f'<p style="{style}"><span style="{span_style}">'
 

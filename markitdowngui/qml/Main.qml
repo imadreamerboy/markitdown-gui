@@ -15,29 +15,49 @@ ApplicationWindow {
     title: root.tr("qml_app_title")
     color: colors.window
     font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.platform.os === "osx" ? ".AppleSystemUIFont" : "Noto Sans"
-    onClosing: close => close.accepted = app.requestShutdown()
+    onClosing: close => {
+        if (pageReview.visible) {
+            close.accepted = false
+            pageReview.finish()
+        } else if (editor.visible) {
+            close.accepted = false
+            editor.requestWindowClose()
+        } else {
+            close.accepted = app.requestShutdown()
+        }
+    }
+
+    property bool showInputs: false
+    property string urlDraft: ""
+    property var saveSnapshot: []
+    readonly property bool reviewing: app.hasResults && !showInputs
+    readonly property bool dialogVisible: pageReview.visible || editor.visible || discardResultsDialog.visible
+        || copyMarkdownDialog.visible || batchUrlDialog.visible
+        || saveCombinedDialog.visible || saveSeparateDialog.visible || saveAllResultsDialog.visible
+    readonly property string monoFont: Qt.platform.os === "windows" ? "Cascadia Mono"
+        : Qt.platform.os === "osx" ? "Menlo" : "monospace"
 
     property int pageIndex: 0
     property bool compactLayout: width < 1040
     property bool reduceMotion: app.reduceMotion
     property bool dark: app.darkMode
-    property int pageMargin: compactLayout ? 14 : 22
+    property int pageMargin: compactLayout ? 16 : 26
     property int panelRadius: 8
     property int controlRadius: 8
     property int motionFastDuration: reduceMotion ? 0 : 120
     property int motionStandardDuration: reduceMotion ? 0 : 180
     property bool instantPageTransition: false
     property var colors: ({
-        window: dark ? Qt.color("#2E3440") : Qt.color("#FBF4E1"),
-        nav: dark ? Qt.color("#242A34") : Qt.color("#EEE8D5"),
-        surface: dark ? Qt.color("#343B48") : Qt.color("#FFFCF0"),
-        surfaceAlt: dark ? Qt.color("#3B4252") : Qt.color("#F7F0D8"),
+        window: dark ? Qt.color("#2E3440") : Qt.color("#F7F6EE"),
+        nav: dark ? Qt.color("#242A34") : Qt.color("#FFFDF7"),
+        surface: dark ? Qt.color("#313947") : Qt.color("#FFFDF7"),
+        surfaceAlt: dark ? Qt.color("#3B4252") : Qt.color("#F1F1E5"),
         document: dark ? Qt.color("#2B313C") : Qt.color("#FFFEF7"),
-        input: dark ? Qt.color("#2E3440") : Qt.color("#FFF9EA"),
-        border: dark ? Qt.color("#4C566A") : Qt.color("#D8CEB5"),
-        text: dark ? Qt.color("#ECEFF4") : Qt.color("#073642"),
-        muted: dark ? Qt.color("#D8DEE9") : Qt.color("#586E75"),
-        subtle: dark ? Qt.color("#AEB8C8") : Qt.color("#5D6E72"),
+        input: dark ? Qt.color("#2E3440") : Qt.color("#FFFefa"),
+        border: dark ? Qt.color("#4C566A") : Qt.color("#D9DCCE"),
+        text: dark ? Qt.color("#ECEFF4") : Qt.color("#183C39"),
+        muted: dark ? Qt.color("#C5CEDB") : Qt.color("#526863"),
+        subtle: dark ? Qt.color("#AEB8C8") : Qt.color("#5A6E69"),
         accent: dark ? Qt.color("#88C0D0") : Qt.color("#687700"),
         accentAlt: dark ? Qt.color("#8FBCBB") : Qt.color("#7C6F00"),
         action: dark ? Qt.color("#88C0D0") : Qt.color("#687700"),
@@ -73,53 +93,97 @@ ApplicationWindow {
             return
         }
 
-        if (app.saveCombined)
+        if (app.saveCombined) {
+            root.saveSnapshot = app.exportSources()
+            saveCombinedDialog.selectedFile = app.suggestedCombinedOutputUrl
             saveCombinedDialog.open()
-        else if (app.canSaveSeparateWithoutDialog)
+        } else if (app.canSaveSeparateWithoutDialog) {
             app.saveSeparateOutputs("")
-        else
+        } else {
+            root.saveSnapshot = app.exportSources()
+            saveSeparateDialog.currentFolder = app.suggestedSeparateOutputFolderUrl
             saveSeparateDialog.open()
+        }
+    }
+
+    function requestSelectionCopy() {
+        if (app.selectionHasImages()) {
+            copyMarkdownDialog.sources = app.exportSources()
+            copyMarkdownDialog.open()
+        } else {
+            app.copyIncludedMarkdown(true)
+        }
     }
 
     function requestCopy() {
-        if (!app.selectedResultFailed && app.selectedResultHasLocalImageAssets)
+        if (!app.selectedResultFailed && app.selectedResultHasLocalImageAssets) {
+            copyMarkdownDialog.sources = [app.selectedSource]
             copyMarkdownDialog.open()
-        else
+        } else {
             app.copySelectedMarkdown()
+        }
+    }
+
+    readonly property bool localReader: app.ocrProviderOptions.some(option =>
+        option.id === app.readerChoice && option.local)
+    readonly property bool needsDocling: app.readerChoice === "docling" &&
+        app.reader.doclingSupported && !app.reader.doclingReady
+
+    function readerHint() {
+        if (app.readerChoice === "none")
+            return root.tr("reader_off_detail")
+        if (app.readerChoice === "vision") {
+            if (!app.reader.visionAvailable)
+                return root.tr("reader_mac")
+            if (!app.quickVision)
+                return root.tr("reader_all_detail")
+            return root.tr(app.preservePdfImages ? "reader_images_vision" : "reader_auto")
+        }
+        if (app.readerChoice === "docling")
+            return root.tr(!app.reader.doclingSupported ? "reader_silicon" :
+                root.needsDocling ? "reader_install_detail" : "reader_docling_detail")
+        if (app.readerMaySendFiles)
+            return root.tr("reader_server_detail").replace("{reader}", root.ocrProviderLabel(app.readerChoice))
+        return root.tr("reader_tesseract_detail")
     }
 
     function showAzureTesseractSettings() {
-        return app.ocrEnabled
+        return app.ocrEnabled && !root.localReader
             && (app.ocrProvider === "azure_tesseract" || app.ocrFallbackProvider === "azure_tesseract")
     }
 
     function showHttpOcrSettings() {
-        return app.ocrEnabled
+        return app.ocrEnabled && !root.localReader
             && (app.ocrProvider === "http" || app.ocrFallbackProvider === "http")
     }
 
-    function ocrProviderIndex(provider) {
-        if (provider === "glmocr")
-            return 1
-        if (provider === "http")
-            return 2
-        return 0
-    }
-
-    function ocrProviderFromIndex(index) {
-        if (index === 1)
-            return "glmocr"
-        if (index === 2)
-            return "http"
-        return "azure_tesseract"
-    }
-
     function ocrProviderLabel(provider) {
-        if (provider === "glmocr")
-            return root.tr("settings_ocr_provider_glmocr")
-        if (provider === "http")
-            return root.tr("conversion_backend_http_ocr")
+        if (provider === "none") return root.tr("reader_off")
+        if (provider === "vision") return "Apple Vision"
+        if (provider === "docling") return "Granite Docling"
+        if (provider === "tesseract") return "Tesseract"
+        if (provider === "glmocr") return root.tr("settings_ocr_provider_glmocr")
+        if (provider === "http") return root.tr("conversion_backend_http_ocr")
         return root.tr("settings_ocr_provider_azure_tesseract")
+    }
+
+    function ocrCheck(azureEndpoint) {
+        if (app.readerChoice === "tesseract")
+            return { label: root.tr("qml_test_tesseract"), detail: root.tr("qml_test_tesseract_detail") }
+        if (root.localReader)
+            return { label: root.tr("reader_test"), detail: root.tr("reader_local") }
+        if (app.ocrProvider === "azure_tesseract") {
+            if (azureEndpoint)
+                return { label: root.tr("settings_test_azure_button"), detail: root.tr("settings_test_azure_tooltip") }
+            return { label: root.tr("qml_test_tesseract"), detail: root.tr("qml_test_tesseract_detail") }
+        }
+        if (app.ocrProvider === "glmocr") {
+            if (app.glmocrMode === "maas")
+                return { label: root.tr("qml_check_api_key"), detail: root.tr("qml_check_api_key_detail") }
+            if (app.glmocrMode === "ollama")
+                return { label: root.tr("qml_test_connection"), detail: root.tr("qml_check_ollama_detail") }
+        }
+        return { label: root.tr("qml_test_connection"), detail: root.tr("qml_ocr_validation_detail") }
     }
 
     function tr(key) {
@@ -185,6 +249,7 @@ ApplicationWindow {
     palette.windowText: colors.text
     palette.base: colors.input
     palette.alternateBase: colors.surfaceAlt
+    palette.mid: colors.border
     palette.text: colors.text
     palette.button: colors.surfaceAlt
     palette.buttonText: colors.text
@@ -200,7 +265,7 @@ ApplicationWindow {
             "Supported files (*.docx *.doc *.docm *.odt *.odp *.ods *.rtf *.pptx *.ppt *.pptm *.ppsx *.ppsm *.pps *.pot *.xlsx *.xls *.xlsm *.xlsb *.pdf *.epub *.html *.htm *.txt *.md *.csv *.json *.xml *.text *.markdown *.jsonl *.ipynb *.png *.jpg *.jpeg *.bmp *.gif *.tiff *.tif *.webp *.zip)",
             "All files (*)"
         ]
-        onAccepted: app.addFiles(selectedFiles)
+        onAccepted: app.openInputs(selectedFiles)
     }
 
     FolderDialog {
@@ -220,6 +285,14 @@ ApplicationWindow {
         currentFolder: app.outputFolderUrl
         nameFilters: [root.tr("qml_text_files_filter")]
         onAccepted: app.importBatchUrlText(selectedFile)
+    }
+
+    FileDialog {
+        id: tesseractDialog
+        objectName: "tesseractDialog"
+        title: root.tr("settings_tesseract_dialog")
+        fileMode: FileDialog.OpenFile
+        onAccepted: app.setTesseractPath(selectedFile.toString())
     }
 
     Dialog {
@@ -328,35 +401,48 @@ ApplicationWindow {
 
     FileDialog {
         id: saveCombinedDialog
+        objectName: "saveCombinedDialog"
         title: root.tr("save_combined_title")
         fileMode: FileDialog.SaveFile
         defaultSuffix: "md"
         currentFolder: app.outputFolderUrl
-        selectedFile: app.suggestedCombinedOutputUrl
         nameFilters: ["Markdown files (*.md)"]
-        onAccepted: app.saveCombinedOutput(selectedFile)
+        onAccepted: {
+            app.saveCombinedOutput(selectedFile, root.saveSnapshot)
+            root.saveSnapshot = []
+        }
+        onRejected: root.saveSnapshot = []
     }
 
     FolderDialog {
         id: saveSeparateDialog
         title: root.tr("select_directory_title")
-        currentFolder: app.suggestedSeparateOutputFolderUrl
-        onAccepted: app.saveSeparateOutputs(selectedFolder)
+        onAccepted: {
+            app.saveSeparateOutputs(selectedFolder, root.saveSnapshot)
+            root.saveSnapshot = []
+        }
+        onRejected: root.saveSnapshot = []
     }
 
     FolderDialog {
         id: saveAllResultsDialog
         objectName: "saveAllResultsDialog"
-        title: root.tr("qml_save_all_title")
-        currentFolder: app.suggestedSeparateOutputFolderUrl
-        onAccepted: app.saveAllResultsToFolder(selectedFolder)
+        title: app.exportCount === app.successfulResultCount
+            ? root.tr("qml_save_all_title") : root.tr("workspace_save_selected_folder")
+        onAccepted: {
+            app.saveAllResultsToFolder(selectedFolder, root.saveSnapshot)
+            root.saveSnapshot = []
+        }
+        onRejected: root.saveSnapshot = []
     }
 
     Dialog {
         id: discardResultsDialog
+        objectName: "discardResultsDialog"
         property string actionDescription: ""
+        property string removalName: ""
 
-        title: root.tr("qml_discard_unsaved_title")
+        title: removalName ? root.tr("workspace_remove_title") : root.tr("qml_discard_unsaved_title")
         modal: true
         focus: true
         width: 440
@@ -372,12 +458,12 @@ ApplicationWindow {
         }
 
         contentItem: Label {
-            text: root.tr("qml_discard_unsaved_message").replace(
-                "{action}",
-                discardResultsDialog.actionDescription
-            )
+            text: discardResultsDialog.removalName
+                ? root.tr("workspace_remove_message").replace("{name}", discardResultsDialog.removalName)
+                : root.tr("qml_discard_unsaved_message").replace("{action}", discardResultsDialog.actionDescription)
+            textFormat: Text.PlainText
             color: colors.text
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             padding: 4
         }
 
@@ -395,7 +481,8 @@ ApplicationWindow {
                 }
 
                 AppButton {
-                    text: root.tr("qml_keep_results")
+                    objectName: "keepResults"
+                    text: discardResultsDialog.removalName ? root.tr("qml_cancel") : root.tr("qml_keep_results")
                     subtle: true
                     accentColor: colors.action
                     textColor: colors.text
@@ -403,7 +490,8 @@ ApplicationWindow {
                 }
 
                 AppButton {
-                    text: root.tr("qml_discard_results")
+                    objectName: "discardResults"
+                    text: discardResultsDialog.removalName ? root.tr("workspace_remove") : root.tr("qml_discard_results")
                     primary: true
                     accentColor: colors.danger
                     primaryTextColor: colors.onAccent
@@ -419,6 +507,8 @@ ApplicationWindow {
     Dialog {
         id: copyMarkdownDialog
         objectName: "copyMarkdownDialog"
+        property var sources: []
+        onClosed: sources = []
 
         title: root.tr("qml_copy_markdown_title")
         modal: true
@@ -470,7 +560,7 @@ ApplicationWindow {
                     accentColor: colors.action
                     textColor: colors.text
                     onClicked: {
-                        app.copySelectedMarkdownText()
+                        app.copyIncludedMarkdown(false, copyMarkdownDialog.sources)
                         copyMarkdownDialog.accept()
                     }
                 }
@@ -482,7 +572,7 @@ ApplicationWindow {
                     accentColor: colors.action
                     primaryTextColor: colors.onAction
                     onClicked: {
-                        app.copySelectedMarkdown()
+                        app.copyIncludedMarkdown(true, copyMarkdownDialog.sources)
                         copyMarkdownDialog.accept()
                     }
                 }
@@ -517,9 +607,53 @@ ApplicationWindow {
         onAccepted: app.importSettingsProfile(selectedFile)
     }
 
+    PageReview {
+        id: pageReview
+        root: ApplicationWindow.window
+    }
+
+    MarkdownEditor {
+        id: editor
+        root: ApplicationWindow.window
+    }
+
     Connections {
         target: app
+
+        function onUrlQueued(url) {
+            if (root.urlDraft.trim() === url)
+                root.urlDraft = ""
+        }
+
+        function onInputsAdded() {
+            toast.showing = false
+            root.showInputs = app.hasResults
+            root.navigateToPage(0, false)
+        }
+
+        function onConvertingChanged() {
+            if (app.converting)
+                root.showInputs = false
+        }
+
+        function onResultsChanged() {
+            if (!app.hasResults)
+                root.showInputs = false
+        }
+
+        function onBatchUrlTextLoaded(text) {
+            batchUrlInput.text = text
+            batchUrlDialog.open()
+        }
+
+        function onBatchUrlsQueued() {
+            batchUrlInput.clear()
+            batchUrlDialog.close()
+        }
+
         function onToastRequested(kind, message) {
+            if (kind === "success" && app.resultCount === 1 && message === root.tr("workspace_complete"))
+                return
             toast.kind = kind
             toast.message = message
             toast.showing = true
@@ -527,7 +661,13 @@ ApplicationWindow {
         }
 
         function onDiscardResultsRequested(actionDescription) {
+            discardResultsDialog.removalName = ""
             discardResultsDialog.actionDescription = actionDescription
+            discardResultsDialog.open()
+        }
+
+        function onDiscardInputRequested(name) {
+            discardResultsDialog.removalName = name
             discardResultsDialog.open()
         }
 
@@ -655,174 +795,163 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequences: [StandardKey.Paste]
+        enabled: root.pageIndex === 0 && !root.dialogVisible && !app.converting && !root.focusedTextControl()
+        onActivated: app.pasteImage()
+    }
+
+    Shortcut {
         sequences: [StandardKey.Open]
         context: Qt.ApplicationShortcut
-        enabled: !app.converting
+        enabled: !app.converting && !root.dialogVisible
         onActivated: openFileDialog.open()
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+O"
         context: Qt.ApplicationShortcut
-        enabled: !app.converting
+        enabled: !app.converting && !root.dialogVisible
         onActivated: openFolderDialog.open()
     }
 
     Shortcut {
         sequence: "Ctrl+B"
-        context: Qt.ApplicationShortcut
+        enabled: root.pageIndex === 0 && !root.dialogVisible && !app.converting && !app.reader.busy && app.pendingCount > 0
         onActivated: app.convert()
     }
 
     Shortcut {
         sequence: "Ctrl+P"
-        context: Qt.ApplicationShortcut
+        enabled: app.converting && !root.dialogVisible
         onActivated: app.togglePause()
     }
 
     Shortcut {
         sequence: "Esc"
-        context: Qt.ApplicationShortcut
+        enabled: app.converting && !root.dialogVisible && !root.focusedTextControl()
         onActivated: app.cancel()
     }
 
     Shortcut {
         sequences: [StandardKey.Save]
-        context: Qt.ApplicationShortcut
-        enabled: app.hasSuccessfulResults
+        enabled: app.exportCount > 0 && !root.dialogVisible
         onActivated: root.requestSave()
     }
 
     Shortcut {
         sequences: [StandardKey.Copy]
-        context: Qt.ApplicationShortcut
-        enabled: root.pageIndex === 0 && app.hasResults && !root.focusedTextControl()
+        enabled: root.pageIndex === 0 && root.reviewing && app.selectedResultIndex >= 0
+            && !root.dialogVisible && !root.focusedTextControl()
         onActivated: root.requestCopy()
     }
 
     Shortcut {
+        sequence: "Ctrl+Shift+C"
+        enabled: root.pageIndex === 0 && root.reviewing && app.exportCount > 0
+            && !root.dialogVisible
+        onActivated: root.requestSelectionCopy()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+E"
+        enabled: root.pageIndex === 0 && root.reviewing && app.selectedResultIndex >= 0
+            && !app.selectedResultFailed && !root.dialogVisible && !root.focusedTextControl()
+        onActivated: editor.begin()
+    }
+
+    Shortcut {
         sequence: "Ctrl+R"
-        context: Qt.ApplicationShortcut
-        enabled: root.pageIndex === 0 && app.hasFailedResults && !app.converting
+        enabled: root.pageIndex === 0 && app.hasFailedResults && !app.converting && !root.dialogVisible
         onActivated: app.retryFailedResults()
     }
 
     Shortcut {
         sequence: "Ctrl+L"
-        context: Qt.ApplicationShortcut
-        enabled: root.pageIndex === 0 && !app.converting && !root.focusedTextControl()
+        enabled: root.pageIndex === 0 && !app.converting && !root.focusedTextControl() && !root.dialogVisible
         onActivated: app.clearQueue()
     }
 
     Shortcut {
         sequence: "Ctrl+K"
-        context: Qt.ApplicationShortcut
+        enabled: !root.dialogVisible && !root.focusedTextControl()
         onActivated: root.navigateToPage(2, false)
     }
 
-    RowLayout {
+    ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-        SideNav {
-            currentIndex: root.pageIndex
-            compact: root.compactLayout
-            reduceMotion: root.reduceMotion
-            brandTitle: root.tr("qml_brand_title")
-            brandSubtitle: root.tr("qml_brand_subtitle")
-            workspaceLabel: root.tr("qml_workspace_label")
-            workspaceDescription: root.tr("qml_workspace_description")
-            workspaceDetail: root.tr("qml_workspace_detail")
-            workspaceHelp: root.tr("qml_workspace_help")
-            helpLabel: root.tr("nav_help")
-            helpDescription: root.tr("qml_help_nav_description")
-            settingsLabel: root.tr("nav_settings")
-            settingsDescription: root.tr("qml_settings_nav_description")
-            backgroundColor: colors.nav
-            activeColor: colors.surface
-            textColor: colors.text
-            mutedTextColor: colors.muted
-            accentColor: colors.accent
-            borderColor: colors.border
-            utilityHoverColor: Qt.rgba(colors.accent.r, colors.accent.g, colors.accent.b, dark ? 0.16 : 0.10)
-            accentTextColor: colors.onAccent
-            Layout.fillHeight: true
-            Layout.preferredWidth: root.compactLayout ? 68 : 224
-            Layout.minimumWidth: root.compactLayout ? 68 : 224
-            onPageRequested: index => root.navigateToPage(index, true)
+        TopBar {
+            root: ApplicationWindow.window
+            Layout.fillWidth: true
         }
 
-        Rectangle {
-            width: 1
-            color: colors.border
-            Layout.fillHeight: true
+        HeaderTitle {
+            visible: root.pageIndex !== 0
+            title: root.pageIndex === 1 ? root.tr("settings_title") : root.tr("help_title")
+            detail: root.pageIndex === 1 ? root.tr("qml_settings_detail") : root.tr("qml_help_detail")
+            Layout.topMargin: 16
+            Layout.bottomMargin: 16
+            Layout.fillWidth: false
+            Layout.preferredWidth: Math.min(root.width - 48, 860)
+            Layout.alignment: Qt.AlignHCenter
         }
 
-        ColumnLayout {
+        Item {
+            id: pageStack
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
 
-            HeaderBar {
-                Layout.fillWidth: true
+            Loader {
+                id: workspacePageLoader
+                objectName: "workspacePageLoader"
+                anchors.fill: parent
+                active: root.pageIndex === 0 || status === Loader.Ready
+                sourceComponent: workspacePageComponent
+                visible: root.pageIndex === 0 || opacity > 0
+                opacity: root.pageIndex === 0 ? 1 : 0
+                z: root.pageIndex === 0 ? 1 : 0
+
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: root.instantPageTransition ? 0 : root.motionStandardDuration
+                        easing.type: Easing.OutCubic
+                    }
+                }
             }
 
-            Item {
-                id: pageStack
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+            Loader {
+                id: settingsPageLoader
+                objectName: "settingsPageLoader"
+                anchors.fill: parent
+                active: root.pageIndex === 1 || status === Loader.Ready
+                sourceComponent: settingsPageComponent
+                visible: root.pageIndex === 1 || opacity > 0
+                opacity: root.pageIndex === 1 ? 1 : 0
+                z: root.pageIndex === 1 ? 1 : 0
 
-                Loader {
-                    id: workspacePageLoader
-                    objectName: "workspacePageLoader"
-                    anchors.fill: parent
-                    active: root.pageIndex === 0 || status === Loader.Ready
-                    sourceComponent: workspacePageComponent
-                    visible: root.pageIndex === 0 || opacity > 0
-                    opacity: root.pageIndex === 0 ? 1 : 0
-                    z: root.pageIndex === 0 ? 1 : 0
-
-                    Behavior on opacity {
-                        NumberAnimation {
-                            duration: root.instantPageTransition ? 0 : root.motionStandardDuration
-                            easing.type: Easing.OutCubic
-                        }
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: root.instantPageTransition ? 0 : root.motionStandardDuration
+                        easing.type: Easing.OutCubic
                     }
                 }
+            }
 
-                Loader {
-                    id: settingsPageLoader
-                    objectName: "settingsPageLoader"
-                    anchors.fill: parent
-                    active: root.pageIndex === 1 || status === Loader.Ready
-                    sourceComponent: settingsPageComponent
-                    visible: root.pageIndex === 1 || opacity > 0
-                    opacity: root.pageIndex === 1 ? 1 : 0
-                    z: root.pageIndex === 1 ? 1 : 0
+            Loader {
+                id: helpPageLoader
+                objectName: "helpPageLoader"
+                anchors.fill: parent
+                active: root.pageIndex === 2 || status === Loader.Ready
+                sourceComponent: helpPageComponent
+                visible: root.pageIndex === 2 || opacity > 0
+                opacity: root.pageIndex === 2 ? 1 : 0
+                z: root.pageIndex === 2 ? 1 : 0
 
-                    Behavior on opacity {
-                        NumberAnimation {
-                            duration: root.instantPageTransition ? 0 : root.motionStandardDuration
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-                }
-
-                Loader {
-                    id: helpPageLoader
-                    objectName: "helpPageLoader"
-                    anchors.fill: parent
-                    active: root.pageIndex === 2 || status === Loader.Ready
-                    sourceComponent: helpPageComponent
-                    visible: root.pageIndex === 2 || opacity > 0
-                    opacity: root.pageIndex === 2 ? 1 : 0
-                    z: root.pageIndex === 2 ? 1 : 0
-
-                    Behavior on opacity {
-                        NumberAnimation {
-                            duration: root.instantPageTransition ? 0 : root.motionStandardDuration
-                            easing.type: Easing.OutCubic
-                        }
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: root.instantPageTransition ? 0 : root.motionStandardDuration
+                        easing.type: Easing.OutCubic
                     }
                 }
             }
@@ -865,31 +994,6 @@ ApplicationWindow {
             font.pixelSize: 12
             elide: Text.ElideRight
             Layout.fillWidth: true
-        }
-    }
-
-    component Pill: Rectangle {
-        property string text: ""
-        property color tint: colors.accent
-        property int maxWidth: 260
-
-        implicitWidth: Math.min(maxWidth, label.implicitWidth + 18)
-        implicitHeight: 26
-        radius: 13
-        color: Qt.rgba(tint.r, tint.g, tint.b, 0.12)
-
-        Label {
-            id: label
-            anchors.fill: parent
-            anchors.leftMargin: 9
-            anchors.rightMargin: 9
-            text: parent.text
-            color: parent.tint
-            font.pixelSize: 12
-            font.weight: Font.Medium
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideMiddle
         }
     }
 
@@ -940,90 +1044,10 @@ ApplicationWindow {
         Layout.fillWidth: true
     }
 
-    component HeaderBar: Rectangle {
-        color: colors.window
-        implicitHeight: 72
-        Layout.fillWidth: true
-
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: root.pageMargin
-            anchors.rightMargin: root.pageMargin
-            spacing: 16
-
-            HeaderTitle {
-                title: root.pageIndex === 0
-                    ? (app.hasResults ? root.tr("qml_review_markdown") : root.tr("nav_convert"))
-                    : root.pageIndex === 1 ? root.tr("settings_title") : root.tr("help_title")
-                detail: root.pageIndex === 0
-                    ? (app.hasResults
-                        ? root.tr("qml_review_markdown_detail")
-                        : root.tr("qml_convert_detail"))
-                    : root.pageIndex === 1
-                        ? root.tr("qml_settings_detail")
-                        : root.tr("qml_help_detail")
-                Layout.fillWidth: true
-            }
-
-            Pill {
-                visible: root.pageIndex === 0 || app.converting
-                text: app.statusText
-                tint: app.converting ? colors.accent : colors.muted
-                maxWidth: Math.min(300, Math.max(180, root.width * 0.30))
-            }
-        }
-    }
-
-    component WorkspaceStats: GridLayout {
-        columns: 3
-        columnSpacing: 8
-        rowSpacing: 8
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-
-        MetricPill {
-            compact: root.compactLayout
-            label: root.tr("qml_stats_inputs")
-            value: app.queueCount.toString()
-            backgroundColor: "transparent"
-            borderColor: colors.border
-            borderOpacity: 0
-            textColor: colors.text
-            mutedTextColor: colors.muted
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-        }
-
-        MetricPill {
-            compact: root.compactLayout
-            label: root.tr("qml_stats_done")
-            value: app.totalCount > 0
-                ? app.completedCount + "/" + app.totalCount
-                : app.progress + "%"
-            backgroundColor: "transparent"
-            borderColor: colors.border
-            borderOpacity: 0
-            textColor: colors.text
-            mutedTextColor: colors.muted
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-        }
-
-        MetricPill {
-            compact: root.compactLayout
-            label: root.tr("qml_stats_save")
-            value: app.saveCombined ? root.tr("home_save_mode_combined") : root.tr("home_save_mode_separate")
-            backgroundColor: "transparent"
-            borderColor: colors.border
-            borderOpacity: 0
-            textColor: colors.text
-            mutedTextColor: colors.muted
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-        }
-    }
-
     component ThemeToggleRow: ToggleRow {
+        Layout.fillWidth: true
+        textColor: colors.text
+        mutedTextColor: colors.muted
         Layout.minimumWidth: 0
         Layout.preferredWidth: 0
         accentColor: colors.accent
@@ -1041,6 +1065,56 @@ ApplicationWindow {
         accentColor: colors.accent
         textColor: colors.text
         mutedTextColor: colors.muted
+    }
+
+    component ReaderPicker: ThemeComboBox {
+        property bool showServers: false
+        readonly property var choices: app.ocrProviderOptions.filter(option => {
+            if (option.id === app.readerChoice) return true
+            if (option.id === "vision") return app.reader.visionAvailable
+            if (option.id === "docling") return app.reader.doclingSupported
+            return option.local || showServers
+        }).map(option => option.id).concat(["none"])
+        enabled: !app.converting && !app.reader.busy && !app.ocrConnectionTestRunning
+        Accessible.name: root.tr("qml_primary_ocr_provider")
+        Accessible.description: root.readerHint()
+        model: choices.map(id => root.ocrProviderLabel(id))
+        currentIndex: choices.indexOf(app.readerChoice)
+        onActivated: index => app.setReaderChoice(choices[index])
+    }
+
+    component ReaderDetails: ColumnLayout {
+        property string hint: root.readerHint()
+        Layout.fillWidth: true
+        spacing: 8
+
+        Label {
+            text: parent.hint
+            color: colors.muted
+            font.pixelSize: 13
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
+        }
+        AppButton {
+            objectName: "installDocling"
+            visible: root.needsDocling && !app.reader.busy
+            text: root.tr("reader_download")
+            enabled: !app.converting
+            onClicked: app.reader.run("install")
+        }
+        Label {
+            visible: app.reader.message.length > 0 && !pageReview.visible
+            text: app.reader.message
+            textFormat: Text.PlainText
+            color: app.reader.failed ? colors.danger : colors.muted
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
+        }
+        AppButton {
+            visible: app.reader.busy && !pageReview.visible
+            text: root.tr("qml_cancel")
+            onClicked: app.reader.cancel()
+        }
     }
 
     component ThemeSpinBox: AppSpinBox {
@@ -1193,206 +1267,370 @@ ApplicationWindow {
     }
 
     component WorkspacePage: Item {
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-
-        DropArea {
-            anchors.fill: parent
-            enabled: !app.converting
-            onDropped: drop => {
-                if (drop.hasUrls)
-                    app.addDroppedInputs(drop.urls)
-            }
-        }
-
         ColumnLayout {
             anchors.fill: parent
             anchors.leftMargin: root.pageMargin
             anchors.rightMargin: root.pageMargin
-            anchors.topMargin: 10
-            anchors.bottomMargin: root.pageMargin
-            spacing: 14
+            anchors.topMargin: root.compactLayout ? 10 : 16
+            anchors.bottomMargin: root.compactLayout ? 12 : 22
+            spacing: root.compactLayout ? 10 : 14
 
-            UrlBar {
-                compact: app.hasQueue || app.hasResults
+            RowLayout {
+                visible: app.hasQueue || app.hasResults
+                Layout.fillWidth: true
+                spacing: 8
+
+                Label {
+                    visible: !app.hasResults
+                    text: root.tr("workspace_inputs") + " (" + app.queueCount + ")"
+                    color: colors.text
+                    font.pixelSize: 21
+                    font.weight: Font.DemiBold
+                }
+
+                RowLayout {
+                    visible: app.hasResults
+                    spacing: 2
+
+                    PreviewModeButton {
+                        objectName: "inputsTab"
+                        text: root.tr("workspace_inputs") + " (" + app.queueCount + ")"
+                        selected: !root.reviewing
+                        Accessible.name: text
+                        onClicked: root.showInputs = true
+                    }
+
+                    PreviewModeButton {
+                        objectName: "resultsTab"
+                        text: root.tr("workspace_results") + " (" + app.resultCount + ")"
+                        selected: root.reviewing
+                        Accessible.name: text
+                        onClicked: root.showInputs = false
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                RowLayout {
+                    id: activeResultControls
+                    visible: app.converting
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 10
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 5
+                        Label {
+                            text: root.conversionStatusText()
+                            textFormat: Text.PlainText
+                            color: colors.muted
+                            font.pixelSize: 12
+                            elide: Text.ElideMiddle
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                        }
+                        ThemeProgressBar {
+                            value: app.progress
+                            busy: app.completedCount === 0 && app.progressIndeterminate
+                            Layout.fillWidth: true
+                            clip: true
+                        }
+                    }
+                    AppButton {
+                        objectName: "pauseConversion"
+                        text: app.paused ? root.tr("resume_button") : root.tr("pause_button")
+                        iconName: app.paused ? "play" : "pause"
+                        onClicked: app.togglePause()
+                    }
+                    AppButton {
+                        objectName: "stopConversion"
+                        text: root.tr(app.canInterruptReader ? "qml_cancel" : "qml_stop_after_current")
+                        iconName: "x"
+                        Accessible.name: app.canInterruptReader ? text : root.tr("qml_stop_after_current_accessible")
+                        Accessible.description: app.canInterruptReader ? "" : root.tr("qml_stop_after_current_description")
+                        onClicked: app.cancel()
+                    }
+                }
+
+                AppButton {
+                    objectName: "selectUnsaved"
+                    visible: root.reviewing && !app.converting && app.unsavedCount > 0
+                        && app.unsavedCount < app.successfulResultCount
+                    text: root.tr("workspace_select_unsaved").replace("{count}", app.unsavedCount)
+                    subtle: true
+                    onClicked: app.includeUnsaved()
+                }
+                AppButton {
+                    objectName: "addMoreButton"
+                    visible: !app.converting && root.reviewing && (app.resultCount > 1 || app.pendingCount > 0)
+                    text: app.pendingCount > 0
+                        ? root.tr("workspace_pending_count").replace("{count}", app.pendingCount)
+                        : root.tr("workspace_add_more")
+                    iconName: app.pendingCount > 0 ? "play" : "plus"
+                    onClicked: root.showInputs = true
+                }
+                AppButton {
+                    objectName: "addFilesButton"
+                    visible: !app.converting && (!root.reviewing || (app.resultCount === 1 && !app.pendingCount))
+                    text: root.tr("home_add_files_button")
+                    iconName: "plus"
+                    onClicked: openFileDialog.open()
+                }
+                AppButton {
+                    objectName: "addFolderButton"
+                    visible: !app.converting && !root.reviewing
+                    text: root.tr("qml_add_folder")
+                    iconName: "folder"
+                    onClicked: openFolderDialog.open()
+                }
+                AppButton {
+                    objectName: "resetWorkspaceButton"
+                    visible: !app.converting
+                    text: app.hasResults ? root.tr("home_start_over_button") : root.tr("home_clear_queue_button")
+                    subtle: true
+                    iconName: "rotate-ccw"
+                    textColor: colors.muted
+                    onClicked: app.startNew()
+                }
             }
 
-            Loader {
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: app.hasResults ? resultsView : app.hasQueue ? queueView : emptyView
+                Layout.minimumWidth: 0
+                Layout.minimumHeight: 0
+                // Switching tabs must keep the active document, cursor and list
+                // position, including when a very short batch finishes immediately.
+                Loader {
+                    anchors.fill: parent
+                    visible: !root.reviewing
+                    enabled: visible
+                    sourceComponent: app.hasQueue ? queueView : emptyView
+                }
+                Loader {
+                    anchors.fill: parent
+                    active: app.hasResults
+                    visible: root.reviewing
+                    enabled: visible
+                    sourceComponent: resultsView
+                }
+            }
+        }
+
+        DropArea {
+            id: dropZone
+            anchors.fill: parent
+            enabled: !app.converting && !root.dialogVisible
+            onEntered: drag => drag.accepted = drag.hasUrls
+            onDropped: drop => {
+                if (drop.hasUrls && app.openInputs(drop.urls))
+                    drop.acceptProposedAction()
+            }
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 12
+                radius: 14
+                visible: opacity > 0
+                opacity: dropZone.containsDrag ? 1 : 0
+                color: Qt.rgba(colors.document.r, colors.document.g, colors.document.b, 0.96)
+                border.color: colors.action
+                border.width: 2
+                Behavior on opacity { NumberAnimation { duration: root.motionFastDuration } }
+                Label {
+                    anchors.centerIn: parent
+                    text: root.tr("workspace_drop")
+                    font.pixelSize: 24
+                    font.weight: Font.DemiBold
+                    color: colors.text
+                }
             }
         }
     }
 
-    component UrlBar: Item {
+    component UrlBar: RowLayout {
         id: urlBar
-
         property bool compact: false
-
+        spacing: compact ? 6 : 10
         Layout.fillWidth: true
-        implicitHeight: 44
 
-        Loader {
-            anchors.fill: parent
-            sourceComponent: compactUrlBar
+        AppTextField {
+            id: urlInput
+            objectName: "urlInput"
+            enabled: !app.converting
+            placeholderText: urlBar.compact ? root.tr("home_add_url_placeholder") : root.tr("home_url_placeholder")
+            surfaceColor: colors.input
+            borderColor: colors.border
+            accentColor: colors.accent
+            textColor: colors.text
+            placeholderColor: colors.subtle
+            Accessible.name: root.tr("qml_webpage_url")
+            Accessible.description: root.tr("qml_webpage_url_description")
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: root.urlDraft
+            onTextEdited: root.urlDraft = text
+            onAccepted: app.addUrl(text)
         }
-
-        Component {
-            id: compactUrlBar
-
-            RowLayout {
-                spacing: 10
-
-                AppTextField {
-                    id: compactUrlInput
-                    enabled: !app.converting
-                    placeholderText: urlBar.compact ? root.tr("home_add_url_placeholder") : root.tr("home_url_placeholder")
-                    surfaceColor: colors.input
-                    borderColor: colors.border
-                    accentColor: colors.accent
-                    textColor: colors.text
-                    placeholderColor: colors.subtle
-                    Accessible.name: root.tr("qml_webpage_url")
-                    Accessible.description: root.tr("qml_webpage_url_description")
-                    Layout.fillWidth: true
-                    onAccepted: {
-                        if (app.addUrl(text))
-                            text = ""
-                    }
-                }
-
-                Connections {
-                    target: app
-
-                    function onUrlQueued(url) {
-                        if (compactUrlInput.text.trim() === url)
-                            compactUrlInput.text = ""
-                    }
-
-                    function onBatchUrlTextLoaded(text) {
-                        batchUrlInput.text = text
-                        batchUrlDialog.open()
-                    }
-
-                    function onBatchUrlsQueued() {
-                        batchUrlInput.clear()
-                        batchUrlDialog.close()
-                    }
-                }
-
-                AppButton {
-                    text: root.tr("qml_add_webpage")
-                    enabled: !app.converting
-                    iconName: "link"
-                    accentColor: colors.action
-                    primaryTextColor: colors.onAction
-                    surfaceColor: colors.surfaceAlt
-                    borderColor: colors.border
-                    textColor: colors.text
-                    Accessible.name: root.tr("qml_add_webpage")
-                    onClicked: {
-                        if (app.addUrl(compactUrlInput.text))
-                            compactUrlInput.text = ""
-                    }
-                }
-
-                AppButton {
-                    objectName: "multipleUrlsButton"
-                    text: root.tr("qml_multiple_urls")
-                    enabled: !app.converting
-                    iconName: "plus"
-                    subtle: true
-                    accentColor: colors.action
-                    surfaceColor: colors.surfaceAlt
-                    borderColor: colors.border
-                    textColor: colors.text
-                    Accessible.name: root.tr("qml_multiple_urls")
-                    Accessible.description: root.tr("qml_multiple_urls_description")
-                    onClicked: batchUrlDialog.open()
-                }
-            }
+        AppButton {
+            text: root.tr("qml_add_webpage")
+            enabled: !app.converting
+            iconName: "link"
+            onClicked: app.addUrl(urlInput.text)
+        }
+        AppButton {
+            objectName: "multipleUrlsButton"
+            text: root.tr("qml_multiple_urls")
+            enabled: !app.converting
+            subtle: true
+            leftPadding: urlBar.compact ? 6 : 10
+            Accessible.description: root.tr("qml_multiple_urls_description")
+            onClicked: batchUrlDialog.open()
         }
     }
 
     Component {
         id: emptyView
 
-        SectionPanel {
-            title: ""
-            subtitle: ""
-            surfaceColor: colors.document
-            borderColor: colors.border
-            textColor: colors.text
-            mutedTextColor: colors.muted
-            borderOpacity: dark ? 0.88 : 0.68
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+        Item {
+            id: welcome
+            readonly property bool shortWindow: height < 550
 
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(780, parent.width - (root.compactLayout ? 40 : 80))
+                spacing: welcome.shortWindow ? 14 : 22
 
-                ColumnLayout {
-                    anchors.centerIn: parent
-                    width: Math.min(parent.width - 80, 460)
-                    spacing: 13
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: welcome.shortWindow ? 312 : Math.min(430, welcome.height - 170)
+                    color: colors.document
+                    radius: 18
+                    border.color: colors.border
 
-                    Rectangle {
-                        width: 50
-                        height: 50
-                        radius: 10
-                        color: Qt.rgba(colors.action.r, colors.action.g, colors.action.b, dark ? 0.14 : 0.12)
-                        border.color: Qt.rgba(colors.action.r, colors.action.g, colors.action.b, dark ? 0.32 : 0.28)
-                        Layout.alignment: Qt.AlignHCenter
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        width: parent.width - 64
+                        spacing: welcome.shortWindow ? 9 : 14
 
-                        Icon {
-                            anchors.centerIn: parent
-                            name: "folder-plus"
-                            size: 22
-                            color: colors.action
+                        Image {
+                            source: "../resources/icons/documents.svg"
+                            sourceSize: Qt.size(900, 510)
+                            fillMode: Image.PreserveAspectFit
+                            Layout.preferredWidth: welcome.shortWindow ? 140 : 222
+                            Layout.preferredHeight: welcome.shortWindow ? 80 : 126
+                            Layout.alignment: Qt.AlignHCenter
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 7
+
+                            Label {
+                                text: root.tr("workspace_drop")
+                                color: colors.text
+                                font.pixelSize: welcome.shortWindow ? 25 : 30
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: -0.65
+                                horizontalAlignment: Text.AlignHCenter
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                objectName: "homeReaderHint"
+                                readonly property bool setupMessage: app.readerChoice === "docling" &&
+                                    app.reader.message.length > 0 && !pageReview.visible
+                                text: setupMessage ? app.reader.message
+                                    : app.readerMaySendFiles || root.needsDocling ? root.readerHint()
+                                    : !app.instant ? root.tr("workspace_formats")
+                                    : app.quickVision ? root.tr(app.preservePdfImages ? "reader_images_vision" : "reader_instant_vision")
+                                    : app.ocrEnabled ? root.readerHint() : root.tr("reader_instant")
+                                textFormat: Text.PlainText
+                                color: setupMessage && app.reader.failed ? colors.danger : colors.muted
+                                font.pixelSize: 14
+                                wrapMode: Text.Wrap
+                                maximumLineCount: welcome.shortWindow ? 2 : 4
+                                elide: Text.ElideRight
+                                horizontalAlignment: Text.AlignHCenter
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.topMargin: welcome.shortWindow ? 8 : 13
+                            spacing: 10
+                            AppButton {
+                                objectName: "chooseFilesButton"
+                                text: root.tr("home_add_files_button")
+                                primary: true
+                                iconName: "plus"
+                                leftPadding: 21
+                                implicitHeight: 40
+                                onClicked: openFileDialog.open()
+                            }
+                            AppButton {
+                                text: root.tr("qml_add_folder")
+                                iconName: "folder"
+                                implicitHeight: 40
+                                leftPadding: 21
+                                onClicked: openFolderDialog.open()
+                            }
+                            AppButton {
+                                objectName: "pasteImage"
+                                text: root.tr("reader_paste")
+                                iconName: "copy"
+                                implicitHeight: 40
+                                onClicked: app.pasteImage()
+                            }
+                        }
+                        RowLayout {
+                            Layout.alignment: Qt.AlignHCenter
+                            spacing: 14
+                            ReaderPicker {
+                                objectName: "homeReader"
+                                Layout.preferredWidth: 200
+                                implicitHeight: 34
+                            }
+                            AppButton {
+                                objectName: "toggleInstant"
+                                visible: !app.readerMaySendFiles && !root.needsDocling
+                                subtle: true
+                                textColor: colors.muted
+                                text: root.tr(app.instant ? "reader_show_options" : "reader_enable_instant")
+                                onClicked: app.setInstant(!app.instant)
+                            }
+                            AppButton {
+                                objectName: "homeInstallDocling"
+                                visible: root.needsDocling
+                                text: root.tr(app.reader.busy ? "qml_cancel" : "reader_download")
+                                onClicked: app.reader.busy ? app.reader.cancel() : app.reader.run("install")
+                            }
                         }
                     }
+                }
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 14
+                    Rectangle { Layout.fillWidth: true; height: 1; color: colors.border }
                     Label {
-                        text: root.tr("home_empty_state_title")
-                        color: colors.text
-                        font.pixelSize: 18
-                        font.weight: Font.DemiBold
-                        horizontalAlignment: Text.AlignHCenter
-                        Layout.fillWidth: true
-                    }
-
-                    Label {
-                        text: root.tr("home_empty_subtitle")
+                        text: root.tr("workspace_or_web")
                         color: colors.muted
                         font.pixelSize: 13
-                        lineHeight: 1.16
-                        wrapMode: Text.WordWrap
-                        horizontalAlignment: Text.AlignHCenter
-                        Layout.fillWidth: true
+                        font.weight: Font.Medium
                     }
-
-                    AppButton {
-                        text: root.tr("home_add_files_button")
-                        primary: true
-                        iconName: "folder-plus"
-                        accentColor: colors.action
-                        primaryTextColor: colors.onAction
-                        Layout.alignment: Qt.AlignHCenter
-                        onClicked: openFileDialog.open()
-                    }
-
-                    AppButton {
-                        text: root.tr("qml_add_folder")
-                        iconName: "folder-plus"
-                        accentColor: colors.action
-                        surfaceColor: colors.surfaceAlt
-                        borderColor: colors.border
-                        textColor: colors.text
-                        Layout.alignment: Qt.AlignHCenter
-                        Accessible.name: root.tr("qml_add_folder")
-                        onClicked: openFolderDialog.open()
+                    Rectangle { Layout.fillWidth: true; height: 1; color: colors.border }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    UrlBar {}
+                    Label {
+                        text: root.tr("workspace_web_privacy")
+                        color: colors.subtle
+                        font.pixelSize: 12
+                        Layout.leftMargin: 2
                     }
                 }
             }
@@ -1403,461 +1641,360 @@ ApplicationWindow {
         id: queueView
 
         RowLayout {
-            spacing: 14
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+            spacing: root.compactLayout ? 16 : 24
 
-            ColumnLayout {
-                spacing: 14
+            Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumWidth: 0
+                color: colors.document
+                border.color: colors.border
+                radius: 11
 
-                SectionPanel {
-                    title: root.tr("home_queue_title")
-                    subtitle: root.tr("qml_queue_detail")
-                    surfaceColor: colors.surface
-                    borderColor: colors.border
-                    textColor: colors.text
-                    mutedTextColor: colors.muted
-                    borderOpacity: dark ? 0.88 : 0.68
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-
-                    RowLayout {
-                        Layout.fillWidth: true
-
-                        AppButton {
-                            text: root.tr("home_add_files_button")
-                            enabled: !app.converting
-                            iconName: "folder-plus"
-                            accentColor: colors.action
-                            primaryTextColor: colors.onAction
-                            surfaceColor: colors.surfaceAlt
-                            borderColor: colors.border
-                            textColor: colors.text
-                            onClicked: openFileDialog.open()
-                        }
-
-                        AppButton {
-                            objectName: "addFolderButton"
-                            text: root.tr("qml_add_folder")
-                            enabled: !app.converting
-                            subtle: true
-                            iconName: "folder-plus"
-                            accentColor: colors.action
-                            textColor: colors.muted
-                            Accessible.name: root.tr("qml_add_folder")
-                            onClicked: openFolderDialog.open()
-                        }
-
-                        AppButton {
-                            text: root.tr("home_clear_queue_button")
-                            enabled: !app.converting
-                            subtle: true
-                            iconName: "x"
-                            accentColor: colors.action
-                            textColor: colors.muted
-                            onClicked: app.clearQueue()
-                        }
-
-                        Item {
-                            Layout.fillWidth: true
-                        }
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    spacing: 0
+                    UrlBar {
+                        compact: true
+                        Layout.margins: root.compactLayout ? 10 : 14
                     }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: colors.border }
 
                     ListView {
                         id: queueList
+                        objectName: "queueList"
                         clip: true
-                        spacing: 8
                         model: app.queueModel
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-
-                        delegate: Rectangle {
+                        reuseItems: true
+                        ScrollBar.vertical: ScrollBar {}
+                        function showAdded(row) {
+                            if (row > 0)
+                                queueList.positionViewAtIndex(row, ListView.Beginning)
+                        }
+                        Component.onCompleted: {
+                            if (app.hasResults && app.pendingCount)
+                                Qt.callLater(showAdded, app.resultCount)
+                        }
+                        Connections {
+                            target: app
+                            function onInputsAdded(firstNewRow) {
+                                Qt.callLater(queueList.showAdded, firstNewRow)
+                            }
+                        }
+                        delegate: Item {
+                            id: queueRow
                             required property int index
                             required property string name
                             required property string source
                             required property string kind
+                            required property string conversionState
+                            readonly property bool inProgress: app.converting && app.activeSource === source
 
                             width: queueList.width
-                            height: 58
-                            radius: 9
-                            color: colors.surfaceAlt
-                            border.color: colors.border
+                            height: root.compactLayout ? 55 : 61
+                            Accessible.role: Accessible.ListItem
+                            Accessible.name: name + ", " + stateLabel.text
+                            HoverHandler { id: rowHover }
+                            Rectangle {
+                                anchors.fill: parent
+                                color: queueRow.inProgress ? colors.actionSoft
+                                    : rowHover.hovered ? colors.surfaceAlt : "transparent"
+                            }
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                x: 16
+                                width: parent.width - 32
+                                height: 1
+                                color: colors.border
+                                opacity: 0.6
+                            }
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.margins: 10
-                                spacing: 10
+                                anchors.leftMargin: 16
+                                anchors.rightMargin: 12
+                                spacing: 12
 
-                                Rectangle {
-                                    width: 36
-                                    height: 36
-                                    radius: 8
-                                    color: kind === "URL"
-                                        ? Qt.rgba(colors.accent.r, colors.accent.g, colors.accent.b, 0.12)
-                                        : Qt.rgba(colors.muted.r, colors.muted.g, colors.muted.b, 0.12)
-                                    border.color: kind === "URL"
-                                        ? Qt.rgba(colors.accent.r, colors.accent.g, colors.accent.b, 0.28)
-                                        : Qt.rgba(colors.muted.r, colors.muted.g, colors.muted.b, 0.22)
-
-                                    Icon {
-                                        anchors.centerIn: parent
-                                        name: kind === "URL" ? "link" : "file-text"
-                                        size: 17
-                                        color: kind === "URL" ? colors.accent : colors.muted
-                                    }
-                                }
+                                FileBadge { source: queueRow.source; dark: root.dark }
 
                                 ColumnLayout {
-                                    spacing: 2
+                                    spacing: 3
                                     Layout.fillWidth: true
-
+                                    Layout.minimumWidth: 0
                                     Label {
-                                        text: name
+                                        text: queueRow.name
+                                        textFormat: Text.PlainText
                                         color: colors.text
-                                        font.pixelSize: 13
+                                        font.pixelSize: 14
                                         font.weight: Font.Medium
                                         elide: Text.ElideMiddle
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                     }
-
                                     Label {
-                                        text: source
-                                        color: colors.muted
-                                        font.pixelSize: 11
+                                        text: queueRow.kind === "URL"
+                                            ? root.tr("workspace_url_provider") : queueRow.source
+                                        textFormat: Text.PlainText
+                                        color: colors.subtle
+                                        font.pixelSize: 12
                                         elide: Text.ElideMiddle
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                     }
                                 }
 
+                                Label {
+                                    id: stateLabel
+                                    visible: app.hasResults || app.converting
+                                    text: queueRow.inProgress ? root.tr("qml_converting")
+                                        : queueRow.conversionState === "failed" ? root.tr("qml_failed")
+                                        : queueRow.conversionState === "ready" ? root.tr("workspace_ready")
+                                        : root.tr("workspace_pending")
+                                    color: queueRow.conversionState === "failed" ? colors.danger
+                                        : queueRow.conversionState === "ready" ? colors.success : colors.muted
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                }
                                 AppButton {
-                                    text: root.tr("home_remove_selected_button")
                                     enabled: !app.converting
                                     subtle: true
-                                    iconName: "trash-2"
-                                    accentColor: colors.action
+                                    iconName: "x"
                                     textColor: colors.muted
-                                    Accessible.name: root.tr("qml_remove_from_queue").replace("{name}", name)
-                                    onClicked: app.removeQueued(index)
+                                    Accessible.name: root.tr("qml_remove_from_queue").replace("{name}", queueRow.name)
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 450
+                                    ToolTip.text: Accessible.name
+                                    onClicked: app.removeQueued(queueRow.index)
                                 }
                             }
                         }
                     }
-                }
-
-                SectionPanel {
-                    title: root.tr("home_markdown_preview_label")
-                    subtitle: root.height < 700 ? "" : root.tr("qml_preview_before_export")
-                    surfaceColor: colors.surface
-                    borderColor: colors.border
-                    textColor: colors.text
-                    mutedTextColor: colors.muted
-                    borderOpacity: dark ? 0.88 : 0.68
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.height < 700 ? 112 : 178
-
-                    Rectangle {
+                    Rectangle { Layout.fillWidth: true; height: 1; color: colors.border }
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        radius: 8
-                        color: colors.input
-                        border.color: colors.border
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 10
-
-                            Icon {
-                                name: "panel-right"
-                                size: 18
-                                color: colors.muted
-                                Layout.alignment: Qt.AlignTop
-                            }
-
-                            ColumnLayout {
-                                spacing: 3
-                                Layout.fillWidth: true
-
-                                Label {
-                                    text: root.tr("qml_preview_after_conversion")
-                                    color: colors.text
-                                    font.pixelSize: 12
-                                    font.weight: Font.Medium
-                                    Layout.fillWidth: true
-                                }
-
-                                Label {
-                                    text: root.height < 700
-                                        ? root.tr("qml_preview_empty_detail")
-                                        : root.tr("qml_preview_queue_detail")
-                                    color: colors.muted
-                                    font.pixelSize: 12
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
-                            }
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 8
+                        Layout.minimumHeight: 44
+                        Label {
+                            text: app.pendingCount > 0
+                                ? root.tr("workspace_pending_count").replace("{count}", app.pendingCount)
+                                : root.tr("workspace_up_to_date")
+                            color: colors.muted
+                            font.pixelSize: 12
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
+                        }
+                        AppButton {
+                            visible: app.hasResults
+                            enabled: !app.converting
+                            text: root.tr("workspace_reset_results")
+                            subtle: true
+                            textColor: colors.muted
+                            onClicked: app.backToQueue()
                         }
                     }
                 }
             }
 
-            InspectorRail {
-                title: app.converting ? root.tr("qml_converting") : root.tr("nav_convert")
-                subtitle: root.tr("qml_items_queued").replace("{count}", app.queueCount)
-                surfaceColor: colors.window
-                borderColor: colors.border
-                textColor: colors.text
-                mutedTextColor: colors.muted
-                Layout.preferredWidth: root.compactLayout ? 280 : 360
-                Layout.minimumWidth: root.compactLayout ? 250 : 330
+            ColumnLayout {
+                Layout.preferredWidth: root.compactLayout ? 270 : 338
+                Layout.minimumWidth: root.compactLayout ? 270 : 338
+                Layout.maximumWidth: root.compactLayout ? 270 : 338
                 Layout.fillHeight: true
+                spacing: 14
 
+                Label {
+                    text: root.tr("workspace_options")
+                    font.pixelSize: 17
+                    font.weight: Font.DemiBold
+                    color: colors.text
+                    Layout.topMargin: 4
+                }
                 ScrollView {
                     id: conversionRailScroll
+                    readonly property var options: app.queueOptions
                     clip: true
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    Layout.minimumHeight: 0
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
                     ColumnLayout {
-                        width: conversionRailScroll.availableWidth
-                        spacing: 12
+                        width: conversionRailScroll.availableWidth - 8
+                        spacing: root.height < 630 ? 8 : root.compactLayout ? 12 : 18
 
-                        WorkspaceStats {
+                        ColumnLayout {
                             Layout.fillWidth: true
+                            spacing: 7
+                            visible: conversionRailScroll.options.reader || app.reader.busy
+                            Label {
+                                text: root.tr("reader_title")
+                                color: colors.text
+                                font.pixelSize: 14
+                                font.weight: Font.DemiBold
+                            }
+                            ReaderPicker {
+                                objectName: "quickReader"
+                                Accessible.description: queueReaderDetails.hint
+                                Layout.fillWidth: true
+                            }
+                            ReaderDetails {
+                                id: queueReaderDetails
+                                hint: !conversionRailScroll.options.pdf && app.readerChoice === "vision" && app.reader.visionAvailable
+                                    ? root.tr("reader_local") : root.readerHint()
+                            }
                         }
 
-                        Rectangle {
-                            height: 1
-                            color: colors.border
-                            Layout.fillWidth: true
+                        AppButton {
+                            objectName: "advancedConversion"
+                            id: advancedConversion
+                            visible: conversionRailScroll.options.pdf || conversionRailScroll.options.docx
+                            property bool expanded: app.fastPdfConversion || app.anydocForConversion
+                                || app.preservePdfImages || app.preserveDocxImages
+                            text: root.tr("reader_advanced")
+                            iconName: expanded ? "minus" : "plus"
+                            subtle: true
+                            onClicked: expanded = !expanded
                         }
-
                         ThemeToggleRow {
-                            title: root.tr("settings_ocr_group")
-                            detail: root.tr("qml_ocr_toggle_detail").replace(
-                                "{provider}",
-                                root.ocrProviderLabel(app.ocrProvider)
-                            )
-                            enabled: !app.converting
-                            checked: app.ocrEnabled
-                            textColor: colors.text
-                            mutedTextColor: colors.muted
-                            onToggled: checked => app.setOcrEnabled(checked)
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                        }
-
-                        ThemeToggleRow {
+                            visible: conversionRailScroll.options.pdf && advancedConversion.expanded
                             id: fastPdfConversionToggle
+                            objectName: "queueFastPdf"
                             title: root.tr("home_fast_pdf_conversion_label")
-                            detail: root.tr("home_fast_pdf_conversion_detail")
-                            enabled: !app.converting && !app.preservePdfImages
+                            detail: root.tr("workspace_fast_pdf")
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 500
+                            ToolTip.text: root.tr("home_fast_pdf_conversion_detail")
+                            enabled: !app.converting && !app.preservePdfImages &&
+                                (!app.ocrEnabled || app.readerChoice === "tesseract")
                             checked: app.fastPdfConversion
-                            textColor: colors.text
-                            mutedTextColor: colors.muted
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
                         }
-
                         Connections {
                             target: fastPdfConversionToggle
-
                             function onToggled(enabled) {
                                 app.setFastPdfConversion(enabled)
                             }
                         }
-
                         ThemeToggleRow {
+                            objectName: "queueAnydoc"
+                            visible: conversionRailScroll.options.anydoc
+                                && (!advancedConversion.visible || advancedConversion.expanded)
                             title: root.tr("home_anydoc_conversion_label")
-                            detail: root.tr("home_anydoc_conversion_detail")
+                            detail: root.tr(conversionRailScroll.options.workbook ? "workspace_sheet_formats" : "workspace_anydoc")
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 500
+                            ToolTip.text: root.tr("home_anydoc_conversion_detail")
                             enabled: !app.converting
                             checked: app.anydocForConversion
-                            textColor: colors.text
-                            mutedTextColor: colors.muted
                             onToggled: checked => app.setAnydocForConversion(checked)
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
                         }
 
+                        Rectangle { visible: advancedConversion.visible && advancedConversion.expanded; Layout.fillWidth: true; height: 1; color: colors.border }
+
                         ThemeToggleRow {
+                            visible: conversionRailScroll.options.pdf && advancedConversion.expanded
                             title: root.tr("home_preserve_pdf_images_label")
-                            detail: root.tr("home_preserve_pdf_images_tooltip")
+                            detail: root.height < 630 ? "" : root.tr("workspace_pdf_images")
+                            ToolTip.visible: hovered && root.height < 630
+                            ToolTip.delay: 500
+                            ToolTip.text: root.tr("workspace_pdf_images")
                             enabled: !app.converting
                             checked: app.preservePdfImages
-                            textColor: colors.text
-                            mutedTextColor: colors.muted
                             onToggled: checked => app.setPreservePdfImages(checked)
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
                         }
-
                         ThemeToggleRow {
+                            visible: conversionRailScroll.options.docx && advancedConversion.expanded
                             title: root.tr("home_preserve_docx_images_label")
-                            detail: root.tr("home_preserve_docx_images_tooltip")
+                            detail: root.height < 630 ? "" : root.tr("workspace_docx_images")
+                            ToolTip.visible: hovered && root.height < 630
+                            ToolTip.delay: 500
+                            ToolTip.text: root.tr("workspace_docx_images")
                             enabled: !app.converting
                             checked: app.preserveDocxImages
-                            textColor: colors.text
-                            mutedTextColor: colors.muted
                             onToggled: checked => app.setPreserveDocxImages(checked)
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
                         }
 
                         Rectangle {
-                            visible: !app.converting
+                            visible: conversionRailScroll.options.reader || conversionRailScroll.options.anydoc || app.reader.busy
+                            Layout.fillWidth: true
                             height: 1
                             color: colors.border
-                            Layout.fillWidth: true
                         }
 
                         ColumnLayout {
-                            visible: !app.converting
-                            spacing: 6
+                            spacing: 8
                             Layout.fillWidth: true
-
                             Label {
                                 text: root.tr("qml_output_label")
                                 color: colors.text
-                                font.pixelSize: 13
-                                font.weight: Font.Medium
-                                Layout.fillWidth: true
+                                font.pixelSize: 14
+                                font.weight: Font.DemiBold
                             }
-
                             RowLayout {
-                                spacing: 8
-                                Layout.fillWidth: true
-
-                                Icon {
-                                    name: "save"
-                                    size: 15
-                                    color: colors.muted
+                                spacing: 2
+                                PreviewModeButton {
+                                    text: root.tr("home_save_mode_combined")
+                                    selected: app.saveCombined
+                                    Accessible.name: text
+                                    onClicked: app.setSaveCombined(true)
                                 }
-
+                                PreviewModeButton {
+                                    text: root.tr("home_save_mode_separate")
+                                    selected: !app.saveCombined
+                                    Accessible.name: text
+                                    onClicked: app.setSaveCombined(false)
+                                }
+                            }
+                            RowLayout {
+                                spacing: 6
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 Label {
-                                    text: app.saveCombined
-                                        ? root.tr("qml_combined_markdown_file")
-                                        : root.tr("qml_separate_markdown_files")
-                                    color: colors.muted
+                                    text: !app.saveCombined && app.saveToSourceFolder
+                                        ? root.tr("qml_default_source_folders")
+                                        : app.outputFolder || root.tr("qml_choose_location_when_saving")
+                                    textFormat: Text.PlainText
+                                    color: colors.subtle
                                     font.pixelSize: 12
-                                    elide: Text.ElideRight
+                                    elide: Text.ElideMiddle
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                }
+                                AppButton {
+                                    subtle: true
+                                    iconName: "folder"
+                                    Accessible.name: root.tr("qml_set_folder")
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: Accessible.name
+                                    onClicked: outputFolderDialog.open()
                                 }
                             }
-
-                            Label {
-                                text: app.saveToSourceFolder
-                                    ? root.tr("qml_default_source_folders")
-                                    : (app.outputFolder.length > 0
-                                        ? app.outputFolder
-                                        : root.tr("qml_choose_location_when_saving"))
-                                color: colors.subtle
-                                font.pixelSize: 11
-                                elide: Text.ElideMiddle
-                                Layout.fillWidth: true
-                            }
-
-                            AppButton {
-                                text: root.tr("qml_set_folder")
-                                subtle: true
-                                iconName: "folder-plus"
-                                accentColor: colors.action
-                                surfaceColor: colors.surfaceAlt
-                                borderColor: colors.border
-                                textColor: colors.text
-                                onClicked: outputFolderDialog.open()
-                            }
                         }
-
-                        Rectangle {
-                            height: 1
-                            color: colors.border
-                            Layout.fillWidth: true
-                        }
-
-                        ThemeProgressBar {
-                            visible: !app.converting && app.progress > 0
-                            value: app.progress
-                            Layout.fillWidth: true
-                        }
-
-                        Label {
-                            visible: !app.converting
-                            text: app.statusText
-                            color: colors.muted
-                            font.pixelSize: 12
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                    }
-                }
-
-                ColumnLayout {
-                    visible: app.converting
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    ThemeProgressBar {
-                        value: app.progress
-                        busy: app.progressIndeterminate
-                        reducedMotion: root.reduceMotion
-                        Layout.fillWidth: true
-                    }
-
-                    Label {
-                        text: root.conversionStatusText()
-                        color: colors.muted
-                        font.pixelSize: 12
-                        elide: Text.ElideMiddle
-                        Layout.fillWidth: true
-                    }
-                }
-
-                RowLayout {
-                    visible: app.converting
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    AppButton {
-                        text: app.paused ? root.tr("resume_button") : root.tr("pause_button")
-                        enabled: app.converting
-                        iconName: app.paused ? "play" : "pause"
-                        accentColor: colors.action
-                        surfaceColor: colors.surfaceAlt
-                        borderColor: colors.border
-                        textColor: colors.text
-                        onClicked: app.togglePause()
-                    }
-
-                    AppButton {
-                        text: root.tr("qml_stop_after_current")
-                        enabled: app.converting
-                        iconName: "x"
-                        accentColor: colors.action
-                        surfaceColor: colors.surfaceAlt
-                        borderColor: colors.border
-                        textColor: colors.text
-                        Accessible.name: root.tr("qml_stop_after_current_accessible")
-                        Accessible.description: root.tr("qml_stop_after_current_description")
-                        onClicked: app.cancel()
                     }
                 }
 
                 AppButton {
+                    objectName: "convertButton"
                     visible: !app.converting
-                    text: app.converting
-                        ? root.tr("qml_converting")
-                        : (app.queueCount === 1
-                            ? root.tr("qml_convert_one").replace("{count}", app.queueCount)
-                            : root.tr("qml_convert_many").replace("{count}", app.queueCount))
-                    enabled: !app.converting
+                    enabled: !app.reader.busy || app.pendingCount === 0
+                    text: app.pendingCount > 0
+                        ? root.tr(app.pendingCount === 1 ? "qml_convert_one" : "qml_convert_many")
+                            .replace("{count}", app.pendingCount)
+                        : root.tr("qml_review_markdown")
                     primary: true
-                    iconName: "play"
-                    accentColor: colors.action
-                    primaryTextColor: colors.onAction
+                    iconName: app.pendingCount > 0 ? "play" : "panel-right"
+                    implicitHeight: 42
                     Layout.fillWidth: true
-                    onClicked: app.convert()
+                    onClicked: {
+                        if (app.pendingCount > 0)
+                            app.convert()
+                        else
+                            root.showInputs = false
+                    }
                 }
             }
         }
@@ -1866,684 +2003,32 @@ ApplicationWindow {
     Component {
         id: resultsView
 
-        RowLayout {
-            spacing: 16
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-
-            SectionPanel {
-                title: root.tr("qml_converted_files")
-                subtitle: root.tr("qml_converted_files_detail")
-                surfaceColor: colors.surface
-                borderColor: colors.border
-                textColor: colors.text
-                mutedTextColor: colors.muted
-                borderOpacity: dark ? 0.88 : 0.68
-                Layout.preferredWidth: 300
-                Layout.fillHeight: true
-
-                Rectangle {
-                    visible: app.converting
-                    implicitHeight: activeResultControls.implicitHeight + 20
-                    radius: 8
-                    color: colors.surfaceAlt
-                    border.color: colors.border
-                    Layout.fillWidth: true
-
-                    ColumnLayout {
-                        id: activeResultControls
-                        anchors.fill: parent
-                        anchors.margins: 10
-                        spacing: 7
-
-                        Label {
-                            text: root.conversionStatusText()
-                            color: colors.muted
-                            font.pixelSize: 12
-                            elide: Text.ElideMiddle
-                            Layout.fillWidth: true
-                        }
-
-                        ThemeProgressBar {
-                            value: app.progress
-                            busy: app.progressIndeterminate
-                            reducedMotion: root.reduceMotion
-                            Layout.fillWidth: true
-                        }
-
-                        RowLayout {
-                            spacing: 8
-                            Layout.fillWidth: true
-
-                            AppButton {
-                                text: app.paused ? root.tr("resume_button") : root.tr("pause_button")
-                                iconName: app.paused ? "play" : "pause"
-                                accentColor: colors.action
-                                surfaceColor: colors.surface
-                                borderColor: colors.border
-                                textColor: colors.text
-                                Layout.fillWidth: true
-                                onClicked: app.togglePause()
-                            }
-
-                            AppButton {
-                                text: root.tr("qml_stop_after_current")
-                                iconName: "x"
-                                accentColor: colors.action
-                                surfaceColor: colors.surface
-                                borderColor: colors.border
-                                textColor: colors.text
-                                Accessible.name: root.tr("qml_stop_after_current_accessible")
-                                Accessible.description: root.tr("qml_stop_after_current_description")
-                                Layout.fillWidth: true
-                                onClicked: app.cancel()
-                            }
-                        }
-                    }
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    RowLayout {
-                        Layout.fillWidth: true
-
-                        AppButton {
-                            text: root.tr("home_back_to_queue_button")
-                            enabled: !app.converting
-                            subtle: true
-                            iconName: "rotate-ccw"
-                            accentColor: colors.action
-                            textColor: colors.text
-                            onClicked: app.backToQueue()
-                        }
-
-                        AppButton {
-                            text: root.tr("home_start_over_button")
-                            enabled: !app.converting
-                            subtle: true
-                            iconName: "file-text"
-                            accentColor: colors.action
-                            textColor: colors.muted
-                            onClicked: app.startNew()
-                        }
-
-                        Item {
-                            Layout.fillWidth: true
-                        }
-                    }
-
-                    AppButton {
-                        objectName: "saveAllResultsButton"
-                        visible: app.hasSuccessfulResults
-                        enabled: !app.converting
-                        text: root.tr("qml_save_all_button")
-                        subtle: true
-                        iconName: "save"
-                        accentColor: colors.action
-                        textColor: colors.text
-                        Layout.fillWidth: true
-                        Accessible.name: root.tr("qml_save_all_button")
-                        Accessible.description: root.tr("qml_save_all_description")
-                        onClicked: saveAllResultsDialog.open()
-                    }
-
-                    AppButton {
-                        visible: app.hasFailedResults
-                        enabled: !app.converting
-                        text: root.tr("qml_retry_failed_conversions")
-                        subtle: true
-                        iconName: "rotate-ccw"
-                        accentColor: colors.danger
-                        textColor: colors.danger
-                        Layout.fillWidth: true
-                        onClicked: app.retryFailedResults()
-                    }
-                }
-
-                ListView {
-                    id: resultList
-                    model: app.resultModel
-                    clip: true
-                    spacing: 8
-                    currentIndex: app.selectedResultIndex
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-
-                    delegate: Rectangle {
-                        id: resultRow
-
-                        required property int index
-                        required property string name
-                        required property string backend
-                        required property string backendKey
-                        required property bool failed
-                        required property int wordCount
-                        property bool selected: index === resultList.currentIndex
-                        property color emphasisColor: failed ? colors.danger : colors.accent
-
-                        width: resultList.width
-                        height: 68
-                        radius: 9
-                        activeFocusOnTab: true
-                        color: selected
-                            ? Qt.rgba(emphasisColor.r, emphasisColor.g, emphasisColor.b, dark ? 0.12 : 0.08)
-                            : rowMouse.containsMouse
-                                ? Qt.rgba(emphasisColor.r, emphasisColor.g, emphasisColor.b, dark ? 0.08 : 0.06)
-                                : colors.surfaceAlt
-                        border.color: activeFocus
-                            ? Qt.rgba(emphasisColor.r, emphasisColor.g, emphasisColor.b, dark ? 0.92 : 0.76)
-                            : selected
-                                ? Qt.rgba(emphasisColor.r, emphasisColor.g, emphasisColor.b, dark ? 0.70 : 0.62)
-                                : colors.border
-                        border.width: activeFocus ? 2 : 1
-                        Accessible.role: Accessible.ListItem
-                        Accessible.name: failed
-                            ? root.tr("qml_failed_conversion_accessible").replace("{name}", name)
-                            : root.tr("qml_converted_words_accessible")
-                                .replace("{name}", name)
-                                .replace("{count}", wordCount)
-
-                        Behavior on color {
-                            ColorAnimation {
-                                duration: root.motionFastDuration
-                            }
-                        }
-
-                        Behavior on border.color {
-                            ColorAnimation {
-                                duration: root.motionFastDuration
-                            }
-                        }
-
-                        Keys.onReturnPressed: app.selectResult(index)
-                        Keys.onEnterPressed: app.selectResult(index)
-                        Keys.onSpacePressed: app.selectResult(index)
-
-                        MouseArea {
-                            id: rowMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                resultRow.forceActiveFocus()
-                                app.selectResult(index)
-                            }
-                        }
-
-                        Rectangle {
-                            visible: resultRow.selected
-                            width: 3
-                            height: parent.height - 18
-                            radius: 2
-                            color: resultRow.emphasisColor
-                            anchors.left: parent.left
-                            anchors.leftMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 10
-                            spacing: 10
-
-                            Rectangle {
-                                width: 36
-                                height: 36
-                                radius: 8
-                                color: failed
-                                    ? Qt.rgba(colors.danger.r, colors.danger.g, colors.danger.b, 0.12)
-                                    : Qt.rgba(colors.success.r, colors.success.g, colors.success.b, 0.14)
-                                border.color: failed
-                                    ? Qt.rgba(colors.danger.r, colors.danger.g, colors.danger.b, 0.28)
-                                    : Qt.rgba(colors.success.r, colors.success.g, colors.success.b, 0.26)
-
-                                Icon {
-                                    anchors.centerIn: parent
-                                    name: failed ? "file-x" : "file-check"
-                                    size: 17
-                                    color: failed ? colors.danger : colors.success
-                                }
-                            }
-
-                            ColumnLayout {
-                                spacing: 3
-                                Layout.fillWidth: true
-
-                                Label {
-                                    text: name
-                                    color: colors.text
-                                    font.pixelSize: 13
-                                    font.weight: Font.Medium
-                                    elide: Text.ElideMiddle
-                                    Layout.fillWidth: true
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-
-                                    Label {
-                                        text: failed ? root.tr("qml_failed") : (backendKey ? root.tr(backendKey) : backend)
-                                        color: failed ? colors.danger : colors.muted
-                                        font.pixelSize: 11
-                                    }
-
-                                    Label {
-                                        visible: !failed
-                                        text: root.tr("qml_word_count").replace("{count}", wordCount)
-                                        color: colors.muted
-                                        font.pixelSize: 11
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            SectionPanel {
-                title: app.selectedResultFailed
-                    ? root.tr("qml_conversion_failed")
-                    : root.tr("qml_markdown_preview")
-                subtitle: app.selectedResultFailed
-                    ? root.tr("qml_conversion_failed_detail")
-                    : root.tr("qml_markdown_preview_detail")
-                surfaceColor: colors.surface
-                borderColor: colors.border
-                textColor: colors.text
-                mutedTextColor: colors.muted
-                borderOpacity: dark ? 0.88 : 0.68
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-
-                ColumnLayout {
-                    id: previewToolbar
-
-                    property bool compactActions: root.compactLayout || width < 420
-
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    spacing: 8
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-
-                        PreviewModeButton {
-                            visible: !app.selectedResultFailed
-                            text: root.tr("home_rendered_view_button")
-                            selected: app.previewMode === "rendered"
-                            onClicked: app.setPreviewMode("rendered")
-                        }
-
-                        PreviewModeButton {
-                            visible: !app.selectedResultFailed
-                            text: root.tr("home_raw_view_button")
-                            selected: app.previewMode === "raw"
-                            onClicked: app.setPreviewMode("raw")
-                        }
-
-                        Item {
-                            Layout.fillWidth: true
-                        }
-
-                        AppButton {
-                            visible: !previewToolbar.compactActions
-                            text: app.selectedResultFailed
-                                ? root.tr("qml_copy_details")
-                                : root.tr("home_copy_markdown_button")
-                            iconName: "copy"
-                            accentColor: app.selectedResultFailed ? colors.danger : colors.action
-                            primaryTextColor: colors.onAction
-                            surfaceColor: colors.surfaceAlt
-                            borderColor: app.selectedResultFailed ? colors.danger : colors.border
-                            textColor: app.selectedResultFailed ? colors.danger : colors.text
-                            onClicked: root.requestCopy()
-                        }
-
-                        AppButton {
-                            visible: !previewToolbar.compactActions
-                            text: app.saveCombined
-                                ? root.tr("qml_save_as_one_file")
-                                : root.tr("qml_save_files")
-                            enabled: app.hasSuccessfulResults
-                            primary: app.hasSuccessfulResults
-                            iconName: "save"
-                            accentColor: colors.action
-                            primaryTextColor: colors.onAction
-                            surfaceColor: colors.surfaceAlt
-                            borderColor: colors.border
-                            textColor: colors.text
-                            onClicked: root.requestSave()
-                        }
-                    }
-
-                    RowLayout {
-                        visible: previewToolbar.compactActions
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-
-                        Item {
-                            Layout.fillWidth: true
-                        }
-
-                        AppButton {
-                            text: app.selectedResultFailed
-                                ? root.tr("qml_copy_details")
-                                : root.tr("home_copy_markdown_button")
-                            iconName: "copy"
-                            accentColor: app.selectedResultFailed ? colors.danger : colors.action
-                            primaryTextColor: colors.onAction
-                            surfaceColor: colors.surfaceAlt
-                            borderColor: app.selectedResultFailed ? colors.danger : colors.border
-                            textColor: app.selectedResultFailed ? colors.danger : colors.text
-                            onClicked: root.requestCopy()
-                        }
-
-                        AppButton {
-                            text: root.tr("save_button")
-                            enabled: app.hasSuccessfulResults
-                            primary: app.hasSuccessfulResults
-                            iconName: "save"
-                            accentColor: colors.action
-                            primaryTextColor: colors.onAction
-                            surfaceColor: colors.surfaceAlt
-                            borderColor: colors.border
-                            textColor: colors.text
-                            onClicked: root.requestSave()
-                        }
-                    }
-                }
-
-                Item {
-                    id: previewFrame
-
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-
-                    ScrollView {
-                        id: previewScroll
-
-                        property bool canScroll: contentHeight > height + 1
-
-                        anchors.fill: parent
-                        clip: true
-                        contentWidth: availableWidth
-                        contentHeight: previewCanvas.height
-                        ScrollBar.vertical: ScrollBar {
-                            id: previewScrollBar
-
-                            policy: previewScroll.canScroll ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                            minimumSize: 0.08
-
-                            contentItem: Rectangle {
-                                implicitWidth: 6
-                                radius: 3
-                                color: Qt.rgba(colors.muted.r, colors.muted.g, colors.muted.b, dark ? 0.52 : 0.36)
-                            }
-
-                            background: Rectangle {
-                                implicitWidth: 8
-                                radius: 4
-                                color: Qt.rgba(colors.border.r, colors.border.g, colors.border.b, dark ? 0.20 : 0.26)
-                            }
-                        }
-
-                        Item {
-                            id: previewCanvas
-
-                            width: previewScroll.availableWidth
-                            height: Math.max(
-                                previewScroll.availableHeight,
-                                app.selectedResultFailed
-                                    ? previewScroll.availableHeight
-                                    : app.previewMode === "rendered"
-                                    ? renderedPreview.contentHeight + renderedPreview.topPadding + renderedPreview.bottomPadding
-                                    : rawPreview.contentHeight + rawPreview.topPadding + rawPreview.bottomPadding
-                            )
-
-                            Rectangle {
-                                id: failedPreview
-
-                                visible: app.selectedResultFailed
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.top: parent.top
-                                height: Math.min(
-                                    parent.height,
-                                    Math.max(190, failedContent.implicitHeight + 36)
-                                )
-                                radius: 9
-                                color: colors.document
-                                border.color: Qt.rgba(colors.danger.r, colors.danger.g, colors.danger.b, dark ? 0.55 : 0.40)
-
-                                ColumnLayout {
-                                    id: failedContent
-
-                                    anchors.fill: parent
-                                    anchors.margins: 18
-                                    spacing: 12
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 10
-
-                                        Rectangle {
-                                            width: 34
-                                            height: 34
-                                            radius: 8
-                                            color: Qt.rgba(colors.danger.r, colors.danger.g, colors.danger.b, dark ? 0.18 : 0.10)
-                                            border.color: Qt.rgba(colors.danger.r, colors.danger.g, colors.danger.b, dark ? 0.40 : 0.28)
-
-                                            Icon {
-                                                anchors.centerIn: parent
-                                                name: "file-x"
-                                                size: 17
-                                                color: colors.danger
-                                            }
-                                        }
-
-                                        ColumnLayout {
-                                            spacing: 3
-                                            Layout.fillWidth: true
-
-                                            Label {
-                                                text: root.tr("qml_input_conversion_failed")
-                                                color: colors.text
-                                                font.pixelSize: 15
-                                                font.weight: Font.DemiBold
-                                                wrapMode: Text.WordWrap
-                                                Layout.fillWidth: true
-                                            }
-
-                                            Label {
-                                                text: root.tr("qml_failure_details_help")
-                                                color: colors.muted
-                                                font.pixelSize: 12
-                                                wrapMode: Text.WordWrap
-                                                Layout.fillWidth: true
-                                            }
-                                        }
-                                    }
-
-                                    TextArea {
-                                        text: app.selectedMarkdown
-                                        textFormat: TextEdit.PlainText
-                                        readOnly: true
-                                        wrapMode: TextEdit.Wrap
-                                        selectByMouse: true
-                                        color: colors.text
-                                        selectedTextColor: "#FFFFFF"
-                                        selectionColor: colors.danger
-                                        font.pixelSize: 13
-                                        padding: 12
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 100
-                                        background: Rectangle {
-                                            color: colors.input
-                                            radius: 8
-                                            border.color: colors.border
-                                        }
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-
-                                        Label {
-                                            text: app.failedResultCount === 1
-                                                ? root.tr("qml_retry_one_detail")
-                                                : root.tr("qml_retry_many_detail").replace("{count}", app.failedResultCount)
-                                            color: colors.muted
-                                            font.pixelSize: 12
-                                            wrapMode: Text.WordWrap
-                                            Layout.fillWidth: true
-                                        }
-
-                                        AppButton {
-                                            text: root.tr("qml_retry_failed")
-                                            iconName: "rotate-ccw"
-                                            accentColor: colors.danger
-                                            surfaceColor: colors.surfaceAlt
-                                            borderColor: colors.danger
-                                            textColor: colors.danger
-                                            onClicked: app.retryFailedResults()
-                                        }
-                                    }
-                                }
-                            }
-
-                            TextArea {
-                                id: renderedPreview
-
-                                visible: !app.selectedResultFailed && app.previewMode === "rendered"
-                                anchors.fill: parent
-                                text: app.selectedPreviewHtml
-                                textFormat: TextEdit.RichText
-                                readOnly: true
-                                wrapMode: TextEdit.Wrap
-                                selectByMouse: true
-                                color: colors.text
-                                selectedTextColor: "#FFFFFF"
-                                selectionColor: colors.accent
-                                font.pixelSize: 13
-                                font.family: root.font.family
-                                leftPadding: 18
-                                rightPadding: 18
-                                topPadding: 18
-                                bottomPadding: 18
-                                background: Rectangle {
-                                    color: colors.document
-                                    radius: 9
-                                    border.color: Qt.rgba(colors.border.r, colors.border.g, colors.border.b, dark ? 0.90 : 0.78)
-                                }
-                            }
-
-                            TextArea {
-                                id: rawPreview
-
-                                visible: !app.selectedResultFailed && app.previewMode === "raw"
-                                anchors.fill: parent
-                                text: app.selectedMarkdown
-                                textFormat: TextEdit.PlainText
-                                readOnly: true
-                                wrapMode: TextEdit.Wrap
-                                selectByMouse: true
-                                color: colors.text
-                                selectedTextColor: "#FFFFFF"
-                                selectionColor: colors.accent
-                                font.pixelSize: 13
-                                font.family: Qt.platform.os === "windows" ? "Cascadia Mono" : Qt.platform.os === "osx" ? "Menlo" : "monospace"
-                                padding: 14
-                                background: Rectangle {
-                                    color: colors.input
-                                    radius: 9
-                                    border.color: Qt.rgba(colors.border.r, colors.border.g, colors.border.b, dark ? 0.90 : 0.78)
-                                }
-                            }
-                        }
-                    }
-
-                    Item {
-                        id: previewScrollIndicator
-
-                        visible: previewScroll.canScroll
-                        width: 8
-                        anchors.top: parent.top
-                        anchors.topMargin: 12
-                        anchors.right: parent.right
-                        anchors.rightMargin: 13
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: 12
-                        z: 3
-                        Accessible.role: Accessible.Indicator
-                        Accessible.name: root.tr("qml_preview_scroll_position")
-
-                        Rectangle {
-                            width: 3
-                            radius: 2
-                            color: Qt.rgba(colors.border.r, colors.border.g, colors.border.b, dark ? 0.42 : 0.48)
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            anchors.horizontalCenter: parent.horizontalCenter
-                        }
-
-                        Rectangle {
-                            width: 5
-                            height: Math.max(28, previewScrollIndicator.height * previewScrollBar.size)
-                            radius: 3
-                            color: Qt.rgba(colors.action.r, colors.action.g, colors.action.b, dark ? 0.66 : 0.58)
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            y: Math.max(
-                                0,
-                                Math.min(
-                                    previewScrollIndicator.height - height,
-                                    (previewScrollIndicator.height - height)
-                                        * previewScrollBar.position
-                                        / Math.max(0.0001, 1 - previewScrollBar.size)
-                                )
-                            )
-                        }
-                    }
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        anchors.rightMargin: previewScroll.canScroll ? 18 : 0
-                        height: 34
-                        visible: previewScroll.canScroll && previewScrollBar.position + previewScrollBar.size < 0.98
-                        radius: 8
-                        gradient: Gradient {
-                            orientation: Gradient.Vertical
-                            GradientStop {
-                                position: 0.0
-                                color: app.previewMode === "raw"
-                                    ? Qt.rgba(colors.input.r, colors.input.g, colors.input.b, 0.0)
-                                    : Qt.rgba(colors.document.r, colors.document.g, colors.document.b, 0.0)
-                            }
-                            GradientStop {
-                                position: 1.0
-                                color: app.previewMode === "raw" ? colors.input : colors.document
-                            }
-                        }
-                    }
-                }
+        ReviewPane {
+            root: ApplicationWindow.window
+            onCopyCurrent: root.requestCopy()
+            onCopyChecked: root.requestSelectionCopy()
+            onEditCurrent: editor.begin()
+            onReviewPages: pageReview.begin()
+            onSaveChecked: root.requestSave()
+            onSaveFolder: {
+                root.saveSnapshot = app.exportSources()
+                saveAllResultsDialog.currentFolder = app.suggestedSeparateOutputFolderUrl
+                saveAllResultsDialog.open()
             }
         }
     }
 
     component SettingsPage: ScrollView {
         id: settingsPage
+        objectName: "settingsScroll"
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true
         ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
         ColumnLayout {
-            width: Math.min(settingsPage.width - 48, 760)
-            x: 24
+            width: Math.min(settingsPage.width - 48, 860)
+            x: (settingsPage.width - width) / 2
             spacing: 16
 
             SectionPanel {
@@ -2636,6 +2121,21 @@ ApplicationWindow {
                 borderOpacity: dark ? 0.90 : 0.72
                 Layout.fillWidth: true
 
+                RowLayout {
+                    visible: app.finderSupported
+                    Layout.fillWidth: true
+                    Label {
+                        text: root.tr("reader_finder")
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 13
+                        color: colors.muted
+                        Layout.fillWidth: true
+                    }
+                    AppButton {
+                        text: root.tr("reader_finder_install")
+                        onClicked: app.installFinderAction()
+                    }
+                }
                 ThemeToggleRow {
                     title: root.tr("settings_anydoc_default_label")
                     detail: root.tr("settings_anydoc_default_detail")
@@ -2716,17 +2216,34 @@ ApplicationWindow {
                 borderOpacity: dark ? 0.90 : 0.72
                 Layout.fillWidth: true
 
-                ThemeToggleRow {
-                    title: root.tr("qml_ocr_enabled")
-                    detail: root.tr("settings_ocr_enable_tooltip")
-                    checked: app.ocrEnabled
-                    textColor: colors.text
-                    mutedTextColor: colors.muted
-                    onToggled: checked => app.setOcrEnabled(checked)
+                ReaderPicker {
+                    objectName: "settingsReader"
+                    showServers: moreSettings.expanded
                     Layout.fillWidth: true
+                }
+                ReaderDetails {}
+
+                ThemeToggleRow {
+                    visible: app.readerChoice === "vision" && app.reader.visionAvailable
+                    title: root.tr("reader_manual")
+                    detail: root.tr("reader_scope_detail")
+                    checked: !app.quickVision
+                    enabled: !app.converting && !app.reader.busy
+                    onToggled: checked => app.setReaderChoice(checked ? "vision_all" : "vision")
+                }
+
+                AppButton {
+                    id: moreSettings
+                    objectName: "moreReaders"
+                    property bool expanded: app.ocrEnabled && !root.localReader
+                    text: root.tr("reader_servers")
+                    iconName: expanded ? "minus" : "plus"
+                    subtle: true
+                    onClicked: expanded = !expanded
                 }
 
                 FieldGroup {
+                    visible: moreSettings.expanded
                     label: root.tr("qml_ocr_presets")
                     detail: root.tr("qml_ocr_presets_detail")
                     Layout.fillWidth: true
@@ -2778,29 +2295,33 @@ ApplicationWindow {
                     }
                 }
 
-                FieldGroup {
-                    label: root.tr("qml_primary_provider")
-                    detail: root.tr("qml_primary_provider_detail")
-                    visible: app.ocrEnabled
+                RowLayout {
+                    visible: app.readerChoice === "tesseract" || root.showAzureTesseractSettings()
                     Layout.fillWidth: true
-
-                    ThemeComboBox {
-                        Accessible.name: root.tr("qml_primary_ocr_provider")
-                        model: [
-                            root.tr("settings_ocr_provider_azure_tesseract"),
-                            root.tr("settings_ocr_provider_glmocr"),
-                            root.tr("conversion_backend_http_ocr")
-                        ]
-                        currentIndex: root.ocrProviderIndex(app.ocrProvider)
-                        onActivated: index => app.setOcrProvider(root.ocrProviderFromIndex(index))
+                    AppButton {
+                        objectName: "germanPack"
+                        enabled: !app.reader.busy && !app.converting
+                        text: root.tr(!app.reader.packsReady ? "reader_install_german"
+                            : app.useAppTessdata ? "reader_use_system" : "reader_use_german")
+                        onClicked: {
+                            if (app.reader.packsReady)
+                                app.setUseAppTessdata(!app.useAppTessdata)
+                            else
+                                app.reader.run("packs")
+                        }
+                    }
+                    Label {
+                        text: root.tr("reader_pack_detail")
+                        color: colors.muted
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
                         Layout.fillWidth: true
                     }
                 }
-
                 FieldGroup {
                     label: root.tr("qml_fallback_provider")
                     detail: root.ocrFallbackDetail()
-                    visible: app.ocrEnabled && app.ocrProvider !== "azure_tesseract"
+                    visible: app.ocrEnabled && app.ocrProvider !== "azure_tesseract" && !root.localReader
                     Layout.fillWidth: true
 
                     ThemeComboBox {
@@ -2813,47 +2334,9 @@ ApplicationWindow {
                 }
 
                 FieldGroup {
-                    label: root.tr("qml_provider_capabilities")
-                    visible: app.ocrEnabled
-                    Layout.fillWidth: true
-
-                    ColumnLayout {
-                        spacing: 5
-                        Layout.fillWidth: true
-
-                        Repeater {
-                            model: app.ocrProviderOptions
-
-                            delegate: RowLayout {
-                                spacing: 8
-                                Layout.fillWidth: true
-                                opacity: modelData.id === app.ocrProvider ? 1.0 : 0.68
-
-                                Label {
-                                    text: modelData.label
-                                    color: colors.text
-                                    font.pixelSize: 12
-                                    font.weight: modelData.id === app.ocrProvider ? Font.DemiBold : Font.Normal
-                                    Layout.preferredWidth: 118
-                                    elide: Text.ElideRight
-                                }
-
-                                Label {
-                                    text: modelData.capabilities.join(" / ")
-                                    color: colors.muted
-                                    font.pixelSize: 11
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
-                            }
-                        }
-                    }
-                }
-
-                FieldGroup {
                     label: root.tr("qml_setup_actions")
                     detail: root.tr("qml_setup_actions_detail")
-                    visible: app.ocrEnabled
+                    visible: app.ocrEnabled && !root.localReader && moreSettings.expanded
                     Layout.fillWidth: true
 
                     ColumnLayout {
@@ -2892,7 +2375,7 @@ ApplicationWindow {
                                 AppButton {
                                     text: modelData.action === "open"
                                         ? root.tr("qml_open")
-                                        : root.tr("home_copy_markdown_button")
+                                        : root.tr("workspace_copy")
                                     iconName: modelData.action === "open" ? "external-link" : "copy"
                                     accentColor: colors.action
                                     surfaceColor: colors.surfaceAlt
@@ -2920,6 +2403,8 @@ ApplicationWindow {
                     Layout.fillWidth: true
 
                     AppTextField {
+                        id: azureEndpointField
+                        objectName: "docintelEndpoint"
                         text: app.docintelEndpoint
                         placeholderText: "https://example.cognitiveservices.azure.com/"
                         Accessible.name: app.ocrProvider === "glmocr"
@@ -2942,10 +2427,12 @@ ApplicationWindow {
                     detail: app.ocrProvider === "glmocr"
                         ? root.tr("qml_fallback_tesseract_languages_detail")
                         : ""
-                    visible: root.showAzureTesseractSettings()
+                    visible: app.readerChoice === "tesseract" || root.showAzureTesseractSettings()
                     Layout.fillWidth: true
 
                     AppTextField {
+                        objectName: "tesseractLanguages"
+                        enabled: !app.useAppTessdata
                         text: app.ocrLanguages
                         placeholderText: "eng or eng+deu"
                         Accessible.name: app.ocrProvider === "glmocr"
@@ -2957,7 +2444,7 @@ ApplicationWindow {
                         textColor: colors.text
                         placeholderColor: colors.subtle
                         Layout.fillWidth: true
-                        onEditingFinished: app.setOcrLanguages(text)
+                        onEditingFinished: if (!app.useAppTessdata) app.setOcrLanguages(text)
                     }
                 }
 
@@ -2968,60 +2455,36 @@ ApplicationWindow {
                     detail: app.ocrProvider === "glmocr"
                         ? root.tr("qml_fallback_tesseract_executable_detail")
                         : ""
-                    visible: root.showAzureTesseractSettings()
+                    visible: app.readerChoice === "tesseract" || root.showAzureTesseractSettings()
                     Layout.fillWidth: true
 
-                    AppTextField {
-                        text: app.tesseractPath
-                        placeholderText: root.tr("qml_optional_executable_path")
-                        Accessible.name: app.ocrProvider === "glmocr"
-                            ? root.tr("qml_fallback_tesseract_executable")
-                            : root.tr("qml_tesseract_executable")
-                        surfaceColor: colors.input
-                        borderColor: colors.border
-                        accentColor: colors.accent
-                        textColor: colors.text
-                        placeholderColor: colors.subtle
+                    RowLayout {
                         Layout.fillWidth: true
-                        onEditingFinished: app.setTesseractPath(text)
-                    }
-                }
-
-                RowLayout {
-                    visible: app.ocrEnabled
-                    spacing: 10
-                    Layout.fillWidth: true
-
-                    Label {
-                        text: root.tr("qml_ocr_validation_detail")
-                        color: colors.muted
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-
-                    AppButton {
-                        text: root.tr("qml_validate_ocr")
-                        iconName: "file-check"
-                        accentColor: colors.action
-                        surfaceColor: colors.surfaceAlt
-                        borderColor: colors.border
-                        textColor: colors.text
-                        onClicked: app.validateOcrSetup()
-                    }
-
-                    AppButton {
-                        objectName: "testOcrConnectionButton"
-                        text: app.ocrConnectionTestRunning
-                            ? root.tr("qml_testing_connection")
-                            : root.tr("qml_test_connection")
-                        iconName: "external-link"
-                        enabled: !app.ocrConnectionTestRunning
-                        accentColor: colors.action
-                        surfaceColor: colors.surfaceAlt
-                        borderColor: colors.border
-                        textColor: colors.text
-                        onClicked: app.testOcrConnection()
+                        spacing: 10
+                        AppTextField {
+                            objectName: "tesseractPath"
+                            text: app.tesseractPath
+                            placeholderText: root.tr("qml_optional_executable_path")
+                            Accessible.name: app.ocrProvider === "glmocr"
+                                ? root.tr("qml_fallback_tesseract_executable")
+                                : root.tr("qml_tesseract_executable")
+                            surfaceColor: colors.input
+                            borderColor: colors.border
+                            accentColor: colors.accent
+                            textColor: colors.text
+                            placeholderColor: colors.subtle
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            onEditingFinished: app.setTesseractPath(text)
+                        }
+                        AppButton {
+                            objectName: "browseTesseract"
+                            focusPolicy: Qt.StrongFocus
+                            text: root.tr("browse_button_compact")
+                            Accessible.name: root.tr("settings_tesseract_dialog")
+                            iconName: "folder"
+                            onClicked: tesseractDialog.open()
+                        }
                     }
                 }
             }
@@ -3233,6 +2696,61 @@ ApplicationWindow {
                 }
             }
 
+            RowLayout {
+                id: ocrChecks
+                enabled: !app.reader.busy && !app.converting
+                readonly property var check: root.ocrCheck(azureEndpointField.text.trim())
+                property string message: ""
+                property bool failed: false
+                readonly property bool showResult: message.length > 0 && !(root.activeFocusItem instanceof TextField)
+                visible: app.readerChoice !== "none" && !root.needsDocling
+                spacing: 10
+                Layout.fillWidth: true
+
+                Connections {
+                    target: app
+                    function onSettingsChanged() { ocrChecks.message = "" }
+                    function onOcrConnectionTestChanged() {
+                        if (app.ocrConnectionTestRunning)
+                            ocrChecks.message = ""
+                    }
+                    function onOcrCheckFinished(kind, message) {
+                        ocrChecks.failed = kind === "error"
+                        ocrChecks.message = message
+                    }
+                }
+
+                Label {
+                    objectName: "ocrCheckFeedback"
+                    text: ocrChecks.showResult ? ocrChecks.message : ocrChecks.check.detail
+                    textFormat: Text.PlainText
+                    color: !ocrChecks.showResult ? colors.muted : ocrChecks.failed ? colors.danger : colors.success
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                }
+                AppButton {
+                    objectName: "validateOcrButton"
+                    visible: !root.localReader
+                    focusPolicy: Qt.StrongFocus
+                    text: root.tr("qml_validate_ocr")
+                    enabled: !app.ocrConnectionTestRunning
+                    iconName: "file-check"
+                    onClicked: app.validateOcrSetup()
+                }
+                AppButton {
+                    objectName: "testOcrConnectionButton"
+                    focusPolicy: Qt.StrongFocus
+                    text: app.ocrConnectionTestRunning
+                        ? root.tr("qml_testing_connection")
+                        : ocrChecks.check.label
+                    enabled: !app.ocrConnectionTestRunning
+                    primary: true
+                    onClicked: app.testOcrConnection()
+                }
+            }
+
             SectionPanel {
                 title: root.tr("qml_settings_profile")
                 subtitle: root.tr("qml_settings_profile_detail")
@@ -3293,9 +2811,8 @@ ApplicationWindow {
         clip: true
 
         ColumnLayout {
-            width: Math.min(helpPage.width - 48, 820)
-            x: 24
-            y: 24
+            width: Math.min(helpPage.width - 48, 860)
+            x: (helpPage.width - width) / 2
             spacing: 16
 
             UtilitySectionPanel {
@@ -3307,6 +2824,8 @@ ApplicationWindow {
                         { icon: "folder-plus", title: root.tr("qml_task_add_documents"), detail: root.tr("qml_task_add_documents_detail") },
                         { icon: "link", title: root.tr("qml_task_convert_webpage"), detail: root.tr("qml_task_convert_webpage_detail") },
                         { icon: "file-text", title: root.tr("qml_task_use_ocr"), detail: root.tr("qml_task_use_ocr_detail") },
+                        { icon: "search", title: root.tr("workspace_find_task"), detail: root.tr("workspace_find_detail") },
+                        { icon: "edit", title: root.tr("workspace_edit_task"), detail: root.tr("workspace_edit_detail") },
                         { icon: "save", title: root.tr("qml_task_save_markdown"), detail: root.tr("qml_task_save_markdown_detail") }
                     ]
 
@@ -3745,11 +3264,18 @@ ApplicationWindow {
 
                     Repeater {
                         model: [
+                            { key: "Ctrl+V", action: root.tr("reader_paste") },
                             { key: "Ctrl+O", action: root.tr("qml_shortcut_add_files") },
+                            { key: "Ctrl+Shift+O", action: root.tr("qml_add_folder") },
                             { key: "Ctrl+B", action: root.tr("qml_shortcut_convert_queue") },
                             { key: "Ctrl+P", action: root.tr("qml_shortcut_pause_resume") },
                             { key: "Ctrl+S", action: root.tr("qml_shortcut_save_markdown") },
                             { key: "Ctrl+C", action: root.tr("qml_shortcut_copy_result") },
+                            { key: "Ctrl+F", action: root.tr("workspace_search") },
+                            { key: "Ctrl+E", action: root.tr("workspace_edit") },
+                            { key: "Ctrl+Enter", action: root.tr("workspace_shortcut_apply") },
+                            { key: "Space", action: root.tr("workspace_shortcut_include") },
+                            { key: "Ctrl+Shift+C", action: root.tr("workspace_copy_selection") },
                             { key: "Ctrl+R", action: root.tr("qml_shortcut_retry_failed") },
                             { key: "Ctrl+L", action: root.tr("qml_shortcut_clear_queue") },
                             { key: "Ctrl+K", action: root.tr("qml_shortcut_open_help") },
@@ -3761,7 +3287,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
 
                             Keycap {
-                                text: modelData.key
+                                text: Qt.platform.os === "osx" ? modelData.key.replace("Ctrl+", "⌘+") : modelData.key
                             }
 
                             Label {
@@ -3784,13 +3310,14 @@ ApplicationWindow {
 
     Rectangle {
         id: toast
+        objectName: "notification"
         property string kind: "success"
         property string message: ""
         property bool showing: false
 
         visible: showing || opacity > 0
         opacity: showing ? 1 : 0
-        width: Math.min(420, parent.width - 48)
+        width: Math.min(420, parent.width - 48, toastLabel.implicitWidth + 32)
         height: toastLabel.implicitHeight + 24
         radius: 10
         color: kind === "error" ? (dark ? "#3A1E22" : "#FFF2F0") : (dark ? "#153222" : "#EEF8F0")
@@ -3798,6 +3325,7 @@ ApplicationWindow {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 24
+        anchors.bottomMargin: root.pageIndex === 0 && app.hasQueue ? 84 : 24
         z: 20
 
         Behavior on opacity {
@@ -3823,11 +3351,13 @@ ApplicationWindow {
             anchors.fill: parent
             anchors.margins: 12
             text: toast.message
+            textFormat: Text.PlainText
             color: toast.kind === "error" ? colors.danger : colors.success
             font.pixelSize: 13
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             verticalAlignment: Text.AlignVCenter
         }
+        TapHandler { onTapped: toast.showing = false }
     }
 
     Timer {

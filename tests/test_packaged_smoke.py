@@ -14,8 +14,9 @@ spec.loader.exec_module(smoke)
 
 
 def receipt():
+    backends = ("markitdown", "anydoc", "pdf_inspector", "pdfium", "pdf_images", "glmocr")
     return {"schema_version": 1, "status": "passed", "frozen": True,
-            "checks": {name: {"status": "passed"} for name in ("anydoc", "pdf_inspector", "pdfium", "glmocr")}}
+            "checks": {name: {"status": "passed"} for name in backends}}
 
 
 @pytest.mark.parametrize("failure", [None, "exit", "status", "frozen", "missing", "backend"])
@@ -31,7 +32,7 @@ def test_backend_harness_requires_frozen_complete_success(tmp_path, monkeypatch,
         if failure == "frozen":
             result["frozen"] = False
         if failure == "missing":
-            result["checks"].pop("anydoc")
+            result["checks"].pop("markitdown")
         if failure == "backend":
             result["checks"]["glmocr"]["status"] = "failed"
         report_path.write_text(json.dumps(result))
