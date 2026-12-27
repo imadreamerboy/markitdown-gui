@@ -356,10 +356,12 @@ Dialog {
                         && !panel.locked && !panel.pending && review.message.length === 0
                     visible: review.message.length > 0 || offerColumns
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.margins: 12
                     Caption {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
+                        Layout.preferredWidth: 0
                         text: parent.offerColumns ? root.tr("reader_column_question") : review.message
                         color: review.failed ? colors.danger : colors.muted
                         wrapMode: Text.Wrap

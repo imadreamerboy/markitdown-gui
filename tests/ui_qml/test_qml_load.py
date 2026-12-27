@@ -1721,14 +1721,18 @@ def test_page_review_keeps_drafts_separate_and_undo_restores_export(monkeypatch,
         draft = root.findChild(QQuickItem, "pageDraft")
         assert _wait_for_gui(lambda: not review.busy and draft.property("text") == "## Beach-17 +1.8")
         assert "−1.8 → +1.8" in review.message and not review.failed
-        assert _wait_for_gui(lambda: root.findChild(QQuickItem, "showChangedValue").isVisible())
+        # Visibility changes before Qt lays out the new warning. Both actions must
+        # fit inside the dialog at minimum window width, including on Windows.
+        for action in ("showChangedValue", "editPage"):
+            button = root.findChild(QQuickItem, action)
+            assert _wait_for_gui(lambda: (
+                button.isVisible() and button.width() > 0
+                and button.mapToScene(QPointF(0, 0)).x() >= 16
+                and button.mapToScene(QPointF(button.width(), 0)).x() <= root.width() - 16
+            )), (action, button.mapToScene(QPointF(0, 0)), button.width(), root.width())
         _click_control(root, "showChangedValue")
         assert root.findChild(QQuickItem, "reviewPreviewText").property("selectedText") == "+1.8"
         assert controller.selectedMarkdown == original
-        edit = root.findChild(QQuickItem, "editPage")
-        # Wait for the warning and the two panes to settle at the minimum window width.
-        assert _wait_for_gui(lambda: 0 < edit.width() and
-                             edit.mapToScene(QPointF(edit.width(), 0)).x() <= root.width() - 16)
         _click_control(root, "editPage")
         assert draft.hasActiveFocus()
         draft.setProperty("text", "## Corrected")
