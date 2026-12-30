@@ -1,0 +1,184 @@
+* { box-sizing: border-box }
+:root {
+  --ink: #14362e;
+  --green: #376352;
+  --paper: #faf9ef;
+  --rule: #d7ddcd;
+  color: var(--ink);
+  background: var(--paper);
+  font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  scroll-padding: 24px;
+}
+body, h1, h2, p, figure, dl, dd { margin: 0 }
+a { color: inherit; text-underline-offset: .21em }
+a:hover { text-decoration-thickness: 2px }
+button, summary { cursor: pointer }
+:focus-visible { outline: 3px solid #bc5707; outline-offset: 4px }
+svg { width: 1.15em; height: 1.15em; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.icons, [hidden] { display: none }
+.sr, .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.wrap { width: min(88%, 1160px); margin-inline: auto }
+header, nav, .brand, .github, .more, footer .wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header, footer { font-size: 15px; font-weight: 500 }
+header { height: 92px; justify-content: space-between }
+header a, footer a, .intro a, .more { text-decoration: none }
+.brand { font-size: 20px; letter-spacing: -.045em; font-weight: 650 }
+nav, footer .wrap { gap: clamp(20px, 3vw, 40px) }
+.github { border: 1px solid #aeb9a8; border-radius: 30px; padding: 8px 17px; gap: 6px }
+.github:hover { background: #e4eadc }
+nav a:not(.github):hover, .intro .version:hover, .notes:hover, .more:hover, footer a:hover { text-decoration: underline }
+
+.landscape { isolation: isolate; position: relative; text-align: center; padding: 38px 0 84px }
+.intro {
+  position: relative;
+  --scene: clamp(590px, 50vw, 820px);
+  --horizon: 54px;
+}
+.intro::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: calc(100% + var(--horizon) - var(--scene) / 2) 0 auto;
+  height: var(--scene);
+  background: url(assets/shore.webp) center top / 100% 100% no-repeat;
+}
+.version, .notes, .platforms, .platforms a, .choices, button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+}
+.version, .notes { font-size: 14px; font-weight: 500 }
+.version { color: var(--green) }
+h1, h2 { font: 400 clamp(56px, 6.6vw, 106px)/1.07 Georgia, "Times New Roman", serif; letter-spacing: -.05em; text-wrap: balance }
+em { color: var(--green) }
+h1 { margin: 14px auto 18px }
+.intro p { width: min(90%, 575px); margin: auto; font-size: 19px; line-height: 1.5; text-wrap: balance }
+.platforms { display: flex; margin: 30px 0 12px; gap: 12px }
+.platforms a {
+  background: var(--ink);
+  color: white;
+  font-weight: 550;
+  padding: 0 21px;
+  min-height: 52px;
+  border-radius: 13px;
+  box-shadow: inset 0 1px 0 #ffffff30, 0 2px 3px #072d251f;
+}
+.platforms svg { width: 21px; height: 21px }
+.platforms svg:last-child { margin-left: 9px; width: 17px; opacity: .8 }
+.platforms a:hover { background: #285447 }
+.notes { gap: 4px; padding: 4px 0 }
+#workspace { width: min(72%, 960px); margin: 75px auto 0 }
+.choices {
+  gap: 2px;
+  padding: 5px;
+  border-radius: 32px;
+  background: #fffef5;
+  box-shadow: 0 2px 10px #0f332523;
+  margin-bottom: 20px;
+}
+button {
+  background: none;
+  border: none;
+  color: var(--ink);
+  border-radius: inherit;
+  font: 550 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  padding: 11px 18px;
+}
+button:hover { background: #edf0e3 }
+button[aria-pressed=true] { background: var(--ink); color: white }
+figure + figure { margin-top: 40px }
+.choices:not([hidden]) ~ figure { margin-top: 0 }
+figure a {
+  display: block;
+  border-radius: 15px;
+  box-shadow: 0 22px 52px -16px #1133264d, 0 2px 7px #11332621;
+  outline: 1px solid #173b2c21;
+  cursor: zoom-in;
+}
+figure img { width: 100%; height: auto; border-radius: inherit; display: block }
+figcaption { margin: 30px auto 0; max-width: 580px; text-wrap: balance }
+.split {
+  display: grid;
+  grid-template-columns: 41% 52%;
+  justify-content: space-between;
+  padding-block: 74px;
+  border-top: 1px solid var(--rule);
+  max-width: 1050px;
+}
+h2 { font-size: clamp(43px, 4vw, 54px); line-height: 1.02 }
+h2 em { display: block }
+.split p { max-width: 355px; margin: 18px 0 }
+.more { font-weight: 600; width: fit-content; gap: 5px }
+dl > div + div, details + details { border-top: 1px solid var(--rule) }
+dl > div + div { padding-top: 22px }
+dl > div:not(:last-child) { padding-bottom: 22px }
+dt, summary { display: flex; align-items: center; gap: 8px; font-size: 19px; font-weight: 600; letter-spacing: -.02em }
+small { font-size: 14px; font-weight: 400; letter-spacing: 0; margin-left: auto }
+dd, .split p, figcaption, small { color: #435951 }
+dd { margin-top: 5px }
+dd a, details a, figcaption strong { color: var(--ink) }
+dd a { display: inline-block; margin: 3px 14px 0 0 }
+#mac-note { font-size: 15px }
+#mac-note a { display: inline; margin: 0 }
+summary { justify-content: space-between; padding: 22px 0; list-style: none }
+summary::-webkit-details-marker { display: none }
+summary::after { content: "+"; font-size: 24px; font-weight: 400 }
+details[open] summary::after { content: "−" }
+details:first-child summary { padding-top: 0 }
+summary:hover { color: var(--green) }
+.split details p { max-width: none; margin-top: -6px }
+footer { background: var(--ink); color: var(--paper); padding: 44px 0 }
+footer .brand { margin-right: auto; font-size: 18px }
+@media (max-width: 1000px) {
+  .intro p { font-size: 17px; max-width: 500px }
+  .intro { --scene: 515px; --horizon: 74px }
+  .platforms a { padding-inline: 16px }
+  #workspace { width: 80% }
+  h2 { font-size: 4.5vw }
+}
+@media (max-width: 900px) {
+  .platforms svg:last-child { display: none }
+}
+@media (max-width: 760px) {
+  header { height: 72px }
+  .brand { font-size: 17px; gap: 7px }
+  .brand img { width: 30px; height: 30px }
+  .github { padding: 6px 12px; font-size: 14px }
+  nav a:not(.github) { display: none }
+  .landscape { padding: 24px 0 54px }
+  .intro { --scene: 55vw; --horizon: 74px }
+  h1 { font-size: clamp(51px, 10.4vw, 68px); margin: 14px auto; line-height: .99 }
+  h1 em { display: block }
+  .intro p { max-width: 405px; font-size: 16px }
+  .platforms { gap: 7px; margin-top: 22px }
+  .platforms a { min-height: 45px; font-size: 14px; padding: 0 14px; gap: 6px; border-radius: 11px }
+  .platforms svg { width: 17px; height: 17px }
+  .notes, .version { font-size: 13px }
+  #workspace { width: 92%; margin-top: 81px }
+  .choices { padding: 4px; margin-bottom: 14px }
+  button { padding: 11px 13px; font-size: 13px; gap: 5px }
+  figure a { border-radius: 8px }
+  figcaption { margin-top: 22px; font-size: 15px }
+  .split { display: block; padding-block: 44px }
+  h2 { font-size: 43px }
+  .split > :last-child { margin-top: 32px }
+  footer .wrap { flex-wrap: wrap; font-size: 14px }
+  footer .brand { width: 100% }
+}
+@media (max-width: 520px) {
+  .intro { --scene: max(215px, 57vw); --horizon: 78px }
+  button { padding-inline: 10px }
+}
+@media (max-width: 379px) {
+  .platforms a { padding-inline: 9px; gap: 4px }
+  button svg { display: none }
+  footer .wrap { gap: 14px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .platforms a, button, .github { transition: background-color .15s ease }
+}

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MarkItDown GUI — Convert files to Markdown</title>
+  <meta name="description" content="Convert PDFs, Office files, scans and web pages to Markdown. Edit, preview and export whole folders with a free desktop app for Windows, macOS and Linux.">
+  <link rel="canonical" href="https://imadreamerboy.github.io/markitdown-gui/">
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="MarkItDown GUI">
+  <meta property="og:description" content="Turn files into Markdown on Windows, macOS and Linux.">
+  <meta property="og:url" content="https://imadreamerboy.github.io/markitdown-gui/">
+  <meta property="og:image" content="https://imadreamerboy.github.io/markitdown-gui/assets/cover.png">
+  <meta property="og:image:alt" content="MarkItDown GUI converting a folder of shoreline survey documents">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="gallery.js"></script>
+</head>
+<body id="top">
+  <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="get" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></symbol>
+    <symbol id="windows" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M2 3h9v8H2zm10.5 0H22v8h-9.5zM2 12.5h9V21H2zm10.5 0H22V21h-9.5z"/></symbol>
+    <symbol id="mac" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M16.8 1.1c.1 1.4-.5 2.7-1.3 3.6-.9 1-2.2 1.7-3.5 1.6-.1-1.3.5-2.5 1.3-3.5.8-.9 2.2-1.6 3.5-1.7ZM20 8.4c-3 1.9-3 6.4.7 8-.5 1.8-2.8 6.1-5.1 6.1-1.3 0-2.2-.9-3.7-.9s-2.6.9-3.8.9c-2.1 0-5.7-5-5.7-10.1 0-3.9 2.4-6.3 5.3-6.3 1.7 0 2.9 1.1 4.1 1.1 1 0 2.6-1.2 4.3-1.2 1.5 0 2.9.7 3.9 2.4Z"/></symbol>
+    <symbol id="linux" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M12 1C8 1 7.5 4 7.5 7.4c0 3-4.9 7-4.2 10.1L1.5 20c0 1.3 4.3 2.3 6 2.3 1.1 0 1.5-.7 2-1 1.7.5 3.3.5 5 0 .4.3.9 1 2 1 1.4 0 6-1 6-2.4l-1.8-2.4c.6-3.1-4.2-7.3-4.2-10.1C16.5 4 16 1 12 1zm-2 4c1.3 0 1.4 2.4.1 2.4S8.8 5 10 5zm4 0c1.3 0 1.3 2.4 0 2.4S12.7 5 14 5zm-4.5 4L12 7.5 14.5 9 12 10.4zm2.5 2.7 2.7-1.5c1.8 2.6 3.5 5.6 2.1 7.8-.9-.8-2.1-.1-2.4 1.3a8 8 0 0 1-4.8 0C9 18 8.2 17.4 7.2 18c-1.6-2.2.3-5.2 2.1-7.8z"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M2.5 18V6a2 2 0 0 1 2-2H10l2 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2ZM3 10h18"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="M3 21l1-5L17 3a1.4 1.4 0 0 1 2 0l2 2a1.4 1.4 0 0 1 0 2L8 20zM14 6l4 4M13 21h8"/></symbol>
+    <symbol id="ocr" viewBox="0 0 24 24"><path d="M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5M7 9h10M7 12.5h10M7 16h6"/></symbol>
+  </svg>
+
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="wrap">
+    <a class="brand" href="#top"><img width="36" height="36" src="assets/mark.svg" alt="">MarkItDown GUI</a>
+    <nav aria-label="Main">
+      <a href="#workspace">Workspace</a>
+      <a href="#readers">OCR</a>
+      <a href="#downloads">Downloads</a>
+      <a class="github" href="https://github.com/imadreamerboy/markitdown-gui">GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <div class="landscape">
+      <div class="intro">
+        <a class="version" href="https://github.com/imadreamerboy/markitdown-gui/releases/tag/v.1.7.0">Version 1.7.0 <span>·</span> Free and open source</a>
+        <h1>Turn files into <em>Markdown.</em></h1>
+        <p>Convert PDFs, Office files, scans and web pages. Edit the text beside a live preview, then save one document or a whole folder.</p>
+        <div class="platforms" role="group" aria-label="Download MarkItDown GUI">
+          <a href="https://github.com/imadreamerboy/markitdown-gui/releases/download/v.1.7.0/MarkItDown-Windows-Setup-1.7.0.exe" aria-label="Download Windows x64 installer"><svg aria-hidden="true"><use href="#windows"/></svg>Windows<svg aria-hidden="true"><use href="#get"/></svg></a>
+          <a href="https://github.com/imadreamerboy/markitdown-gui/releases/download/v.1.7.0/MarkItDown-macOS-1.7.0.dmg" aria-label="Download macOS disk image for Apple silicon" aria-describedby="mac-note"><svg aria-hidden="true"><use href="#mac"/></svg>macOS<svg aria-hidden="true"><use href="#get"/></svg></a>
+          <a href="https://github.com/imadreamerboy/markitdown-gui/releases/download/v.1.7.0/MarkItDown-Linux-1.7.0.AppImage" aria-label="Download Linux x86-64 AppImage"><svg aria-hidden="true"><use href="#linux"/></svg>Linux<svg aria-hidden="true"><use href="#get"/></svg></a>
+        </div>
+        <a class="notes" href="#downloads">Install notes &amp; portable ZIPs <svg aria-hidden="true"><use href="#down"/></svg></a>
+      </div>
+      <div id="workspace">
+        <h2 class="sr">Explore the workspace</h2>
+        <div class="choices" role="group" aria-label="Choose a screenshot" hidden>
+          <button type="button" aria-controls="batch" aria-pressed="true"><svg aria-hidden="true"><use href="#folder"/></svg>Workspace</button>
+          <button type="button" aria-controls="editor" aria-pressed="false"><svg aria-hidden="true"><use href="#edit"/></svg>Editor</button>
+          <button type="button" aria-controls="review" aria-pressed="false"><svg aria-hidden="true"><use href="#ocr"/></svg>Page review</button>
+        </div>
+        <figure id="batch">
+          <a href="assets/workspace.webp" aria-label="Open full-size workspace screenshot">
+            <img src="assets/workspace.webp" width="1180" height="760" alt="Four of seven documents selected for export with a preview of a shoreline survey" fetchpriority="high">
+          </a>
+          <figcaption><strong>Choose what to export.</strong> Search filenames and text, then save the checked results together or as separate Markdown files.</figcaption>
+        </figure>
+        <figure id="editor">
+          <a href="screenshots/editor.png" aria-label="Open full-size editor screenshot">
+            <img src="screenshots/editor.png" width="1180" height="760" alt="Editable Markdown on the left with its headings and table rendered on the right" loading="lazy">
+          </a>
+          <figcaption><strong>Edit before you save.</strong> Check headings, lists and tables in the live preview. Your edits leave the original document untouched.</figcaption>
+        </figure>
+        <figure id="review">
+          <a href="screenshots/page-review.png" aria-label="Open full-size page review screenshot">
+            <img src="screenshots/page-review.png" width="1130" height="770" alt="A scan next to the Granite Docling transcript with a changed minus sign highlighted" loading="lazy">
+          </a>
+          <figcaption><strong>Catch a missing minus sign.</strong> Try another reader on a single page and compare the numbers with the original before accepting changes.</figcaption>
+        </figure>
+      </div>
+    </div>
+
+    <section class="wrap split" id="readers" aria-labelledby="ocr-title">
+      <div>
+        <h2 id="ocr-title">Read text <em>from scans.</em></h2>
+        <p>Paste a screenshot or open a scanned PDF. Choose a local reader in <b>Settings → OCR</b> and check the result against the original.</p>
+        <a class="more" href="https://github.com/imadreamerboy/markitdown-gui#ocr-notes">Set up OCR <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <dl>
+        <div><dt>Tesseract</dt><dd>Install Tesseract and the languages you need on Windows, macOS or Linux.</dd></div>
+        <div><dt>Apple Vision</dt><dd>Built in on macOS 26 and later. Reads scanned pages and keeps selectable text on digital pages.</dd></div>
+        <div><dt>Granite Docling</dt><dd>Compare how Docling reads tables and columns. Install it with uv on Apple silicon Macs running macOS 15 or later.</dd></div>
+      </dl>
+    </section>
+
+    <section class="wrap split" id="downloads" aria-labelledby="downloads-title">
+      <div>
+        <h2 id="downloads-title">Download <em>the app.</em></h2>
+        <p>Version 1.7.0 includes Python. For a portable copy on Windows or Linux, download the ZIP and extract it before opening the app.</p>
+        <a class="more" href="https://github.com/imadreamerboy/markitdown-gui/releases/tag/v.1.7.0">Release notes and checksums <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <dl>
+        <div>
+          <dt><svg aria-hidden="true"><use href="#windows"/></svg>Windows <small>x64</small></dt>
+          <dd><a href="https://github.com/imadreamerboy/markitdown-gui/releases/download/v.1.7.0/MarkItDown-Windows-Setup-1.7.0.exe">Installer · 123 MB</a> <a href="https://github.com/imadreamerboy/markitdown-gui/releases/download/v.1.7.0/MarkItDown-Windows-1.7.0.zip">Portable ZIP · 182 MB</a></dd>
+        </div>
+        <div>
+          <dt><svg aria-hidden="true"><use href="#mac"/></svg>macOS <small>Apple silicon · 14.4+</small></dt>
+          <dd><a href="https://github.com/imadreamerboy/markitdown-gui/releases/download/v.1.7.0/MarkItDown-macOS-1.7.0.dmg">Disk image · 181 MB</a></dd>
+          <dd id="mac-note">Drag the app into Applications. Apple hasn’t notarised this release, so macOS may block it. <a href="https://support.apple.com/en-us/102445">Apple’s guidance</a></dd>
+        </div>
+        <div>
+          <dt><svg aria-hidden="true"><use href="#linux"/></svg>Linux <small>x86-64</small></dt>
+          <dd><a href="https://github.com/imadreamerboy/markitdown-gui/releases/download/v.1.7.0/MarkItDown-Linux-1.7.0.AppImage">AppImage · 205 MB</a> <a href="https://github.com/imadreamerboy/markitdown-gui/releases/download/v.1.7.0/MarkItDown-Linux-1.7.0.zip">Portable ZIP · 311 MB</a></dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="wrap split" id="questions" aria-labelledby="questions-title">
+      <h2 id="questions-title">Common <em>questions</em></h2>
+      <div>
+        <details><summary>Which files can I convert?</summary>
+          <p>PDFs, Word documents, presentations, spreadsheets, EPUB books, images, HTML, notebooks and ZIP archives. For older Office files and OpenDocument formats, turn on anydoc in the queue’s advanced options. <a href="https://github.com/imadreamerboy/markitdown-gui#supported-inputs">See every format</a>.</p>
+        </details>
+        <details><summary>Do my files stay on my computer?</summary>
+          <p>File conversion and local OCR run on your computer. When you convert a web page, the app sends its URL to the hosted Defuddle service. If you choose a server for OCR, that server receives the content it reads.</p>
+        </details>
+        <details><summary>Which Mac app should I use?</summary>
+          <p>Use MarkItDown GUI for web pages, ZIP archives or a choice of OCR readers. <a href="https://imadreamerboy.github.io/markintosh/">Markintosh</a> is a smaller native Swift beta for Apple silicon Macs running macOS 26 or later. It uses Apple Vision and runs without Python.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <a class="brand" href="#top"><img width="30" height="30" src="assets/mark.svg" alt="">MarkItDown GUI</a>
+      <a href="https://github.com/imadreamerboy/markitdown-gui#installation">Documentation</a>
+      <a href="https://github.com/imadreamerboy/markitdown-gui/issues">Report an issue</a>
+      <a href="https://github.com/imadreamerboy/markitdown-gui/blob/main/LICENSE">MIT licence</a>
+    </div>
+  </footer>
+</body>
+</html>
