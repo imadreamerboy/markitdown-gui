@@ -15,7 +15,7 @@ a:hover { text-decoration-thickness: 2px }
 button, summary { cursor: pointer }
 :focus-visible { outline: 3px solid #bc5707; outline-offset: 4px }
 svg { width: 1.15em; height: 1.15em; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
-.icons, [hidden] { display: none }
+.icons, .choices[hidden] { display: none }
 .sr, .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 .wrap { width: min(88%, 1160px); margin-inline: auto }
 header, nav, .brand, .github, .more, footer .wrap {
